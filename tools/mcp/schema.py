@@ -236,7 +236,7 @@ _unsuffixed_names: dict[str, str] = {}
 
 def mcp_prefixed_tool_name(server_name: str, tool_name: str) -> str:
     """Registry/wire name: ``mcp__<sanitizedServer>__<sanitizedTool>``, clamped to 64 chars with a
-    stable hash suffix when the natural name is longer."""
+    stable hash suffix for non-ASCII components or names exceeding the length limit."""
     full_name = f"{MCP_TOOL_NAME_PREFIX}{sanitize_mcp_name_component(server_name)}__{sanitize_mcp_name_component(tool_name)}"
     # Equal-length Unicode names otherwise collapse to identical underscores. Hash the
     # original components, with an unambiguous boundary, before sanitization loses identity.
