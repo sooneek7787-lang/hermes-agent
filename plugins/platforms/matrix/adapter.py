@@ -333,7 +333,7 @@ _STARTUP_GRACE_SECONDS = 5  # ignore messages older than this many seconds befor
 
 _OUTBOUND_MENTION_RE = re.compile(r"(?<![\w/])(@[0-9A-Za-z._=/-]+:[0-9A-Za-z.-]+(?::\d+)?)")
 
-_E2EE_UNSUPPORTED = "E2EE needs python-olm, which installs on Linux only"
+_E2EE_UNSUPPORTED = "E2EE needs vodozemac, which has no build for this platform"
 _E2EE_OFF = "set MATRIX_E2EE_MODE=off (or platforms.matrix.e2ee_mode: 'off' in config.yaml)"
 # Main's install hint keeps the hand-installed-venv escape hatch next to the pm command: python-olm
 # builds libolm from source, so a venv Hermes does not manage can be fixed without pm at all.
