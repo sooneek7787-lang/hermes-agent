@@ -396,28 +396,21 @@ hermes pm install --extra matrix-e2ee
 
 With E2EE set to `optional` or `required` (`MATRIX_E2EE_MODE`, or the agent's `platforms.matrix.e2ee_mode` in `config.yaml`), the gateway also installs it when the adapter connects, and `hermes update` adds it, both judged by the same E2EE mode the adapter connects with. The `[matrix]` extra on its own is the plain client: it never resolves `python-olm`, so an E2EE-off deployment installs no crypto dependency and needs no C++ toolchain. `python-olm` ships wheels only for Linux on Python 3.11/3.12; elsewhere it compiles the bundled libolm, which needs `cmake` and a C++ compiler.
 
-`python-olm` has no wheel for the Python Hermes runs on, so it builds from source, compiling the copy of `libolm` it bundles (a system `libolm` is not used). The build needs GCC and CMake (or GNU make), and it only succeeds on **Linux**: on Windows and macOS the bundled `libolm` does not compile, so `[matrix-e2ee]` is gated to Linux. Encrypted rooms on macOS or Windows need Proxy Mode (see below).
+`MATRIX_E2EE_BACKEND` selects the Olm/Megolm implementation:
 
-The build prerequisites are:
+| Value | Behaviour |
+|-------|-----------|
+| `auto` (default) | vodozemac. Falls back to the legacy python-olm/libolm package only when vodozemac is missing (an environment not re-synced since this change), with a deprecation warning. |
+| `vodozemac` | vodozemac only; never falls back to libolm. |
+| `libolm` | The deprecated python-olm/libolm backend, as a temporary fallback for a vodozemac regression. Linux only: install it with `hermes pm install --extra matrix-libolm`. libolm is unmaintained and has unfixed advisories (CVE-2024-45191, CVE-2024-45192, CVE-2024-45193). |
 
-```bash
-# Debian/Ubuntu
-sudo apt install build-essential cmake
+Any other value selects no backend, so `MATRIX_E2EE_MODE=required` refuses to connect.
 
-# Fedora
-sudo dnf install gcc gcc-c++ make cmake
-```
+:::info Upgrading an existing E2EE bot from libolm
+The first start on vodozemac migrates `crypto.db` in place: the Olm account (same identity keys and device), Olm sessions and every inbound Megolm session are kept, so existing rooms keep decrypting. Outbound Megolm sessions written by libolm cannot be imported and are rotated: the bot simply shares a fresh room key on its next encrypted message. Before migrating, Hermes copies the store to `crypto.db.libolm-backup-<timestamp>` (mode `0600`; it holds the bot's private keys). If that copy cannot be written, E2EE setup stops and the store is left untouched.
 
-Hermes' Python records Clang as its compiler. Hermes builds with GCC instead when
-Clang isn't installed, but keeps Clang when it is, and current Clang cannot compile
-`libolm`, so point the build at GCC. With CMake 4 or newer, also accept the bundled
-project's old CMake minimum:
-
-```bash
-export CC=gcc CXX=g++
-export CMAKE_POLICY_VERSION_MINIMUM=3.5   # CMake 4 or newer only
-hermes pm install --extra matrix-e2ee
-```
+The migration is one-way. To go back to libolm, stop the gateway, restore the backup as `crypto.db`, and start with `MATRIX_E2EE_BACKEND=libolm`. Starting `libolm` on a migrated store without restoring refuses to connect and names the backup to restore. Messages received after the migration are only in the migrated store, so a rollback loses their keys.
+:::
 
 ### Enable E2EE
 

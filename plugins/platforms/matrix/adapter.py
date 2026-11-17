@@ -1074,6 +1074,19 @@ class MatrixAdapter(BasePlatformAdapter):
             if (self._store_dir / "crypto_store.pickle").exists():  # pre-SQLite era
                 logger.info("Matrix: removing legacy crypto_store.pickle (migrated to SQLite)")
                 (self._store_dir / "crypto_store.pickle").unlink()
+            _acct_id = self._user_id or "hermes"
+            # Key on the RESOLVED client.device_id (token's real device), not the configured
+            # one, or the Olm account is stored under a key that can never be looked up.
+            _pickle_key = f"{_acct_id}:{client.device_id or self._device_id or 'default'}"
+            _on_vodozemac = _crypto_backend.selected_backend() == _crypto_backend.VODOZEMAC
+            if _on_vodozemac:  # one-way libolm -> vodozemac migration below: keep a rollback copy
+                from plugins.platforms.matrix.crypto_migration import backup_if_libolm_store
+                # Raises CryptoStoreBackupError when the copy is needed but failed: the store is
+                # then never opened, because the first vodozemac save would make it unreadable
+                # to libolm with no way back.
+                phase = "back up the crypto store for the"
+                backup_if_libolm_store(self._crypto_db_path, (_pickle_key, f"{_acct_id}:default", _acct_id))
+                phase = "create"
             crypto_db = Database.create(
                 f"sqlite:///{self._crypto_db_path}", upgrade_table=PgCryptoStore.upgrade_table)
             await crypto_db.start()
@@ -1092,6 +1105,22 @@ class MatrixAdapter(BasePlatformAdapter):
             if not _store_was_reset and not await self._migrate_legacy_crypto_pickle(
                     crypto_store, crypto_db, _acct_id, _pickle_key):
                 logger.warning("Matrix: crypto pickle migration failed — E2EE may not work correctly")
+            if _on_vodozemac and not _store_was_reset:
+                from plugins.platforms.matrix.crypto_migration import migrate_store_to_vodozemac
+                try:
+                    await migrate_store_to_vodozemac(crypto_db, _acct_id, _pickle_key)
+                except Exception as exc:  # libolm rows stay readable on demand; retried next start
+                    logger.warning("Matrix: libolm -> vodozemac crypto store migration did not "
+                                   "complete (%s); it will be retried on the next start", exc,
+                                   exc_info=True)
+            elif _crypto_backend.selected_backend() == _crypto_backend.LIBOLM and not _store_was_reset:
+                from plugins.platforms.matrix.crypto_migration import libolm_store_problem
+                problem = await libolm_store_problem(crypto_db, _acct_id, _pickle_key, self._crypto_db_path)
+                if problem:  # fail closed with the remedy, before mautrix touches the store
+                    phase = "open the libolm crypto store for the"
+                    await crypto_db.stop()
+                    self._crypto_db = None
+                    raise RuntimeError(problem)
             from plugins.platforms.matrix.adapter_crypto import _CryptoStateStore
             crypto_state = _CryptoStateStore(state_store, self._joined_rooms, client)
             olm = OlmMachine(client, crypto_store, crypto_state)
