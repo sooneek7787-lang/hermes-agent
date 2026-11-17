@@ -659,6 +659,8 @@ update-startup-files = [
 # Windows. Android is left out: asyncpg and vodozemac have no wheel there.
 matrix = "sys_platform == 'linux' or sys_platform == 'darwin' or sys_platform == 'win32'"
 matrix-e2ee = "sys_platform == 'linux' or sys_platform == 'darwin' or sys_platform == 'win32'"
+# python-olm (deprecated libolm fallback for Matrix E2EE): builds on Linux only.
+matrix-libolm = "sys_platform == 'linux'"
 # grpcio (via google-cloud-pubsub) has no win_arm64 wheel.
 google-chat = "platform_machine != 'ARM64' or sys_platform != 'win32'"
 # Match the engine dependency markers so PM refuses an unsupported install.

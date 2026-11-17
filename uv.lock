@@ -2277,6 +2277,10 @@ matrix-e2ee = [
     { name = "unpaddedbase64", marker = "sys_platform == 'darwin' or sys_platform == 'linux' or sys_platform == 'win32'" },
     { name = "vodozemac", marker = "sys_platform == 'darwin' or sys_platform == 'linux' or sys_platform == 'win32'" },
 ]
+matrix-libolm = [
+    { name = "mautrix", extra = ["encryption"], marker = "sys_platform == 'linux'" },
+    { name = "python-olm", marker = "sys_platform == 'linux'" },
+]
 mcp = [
     { name = "httpx2" },
     { name = "mcp" },
@@ -2501,6 +2505,7 @@ requires-dist = [
     { name = "markdown", marker = "python_full_version >= '3.14'", specifier = "==3.11.4" },
     { name = "mautrix", marker = "(sys_platform == 'darwin' and extra == 'matrix') or (sys_platform == 'linux' and extra == 'matrix') or (sys_platform == 'win32' and extra == 'matrix')", specifier = "==0.21.2" },
     { name = "mautrix", marker = "(sys_platform == 'darwin' and extra == 'matrix-e2ee') or (sys_platform == 'linux' and extra == 'matrix-e2ee') or (sys_platform == 'win32' and extra == 'matrix-e2ee')", specifier = "==0.21.2" },
+    { name = "mautrix", extras = ["encryption"], marker = "sys_platform == 'linux' and extra == 'matrix-libolm'", specifier = "==0.21.2" },
     { name = "mcp", marker = "extra == 'computer-use'", specifier = "==2.3.0" },
     { name = "mcp", marker = "extra == 'mcp'", specifier = "==2.3.0" },
     { name = "microsoft-teams-apps", marker = "extra == 'teams'", specifier = "==2.3.0" },
