@@ -44,7 +44,7 @@ from hermes_constants import (
 from hermes_constants import LAUNCH_ONLY_ENV_KEYS, get_hermes_home, is_launch_only_env_key, get_process_hermes_home
 from utils import atomic_replace, fast_safe_load, file_cache_version, file_signature, mkstemp_beside
 from utils.files import read_regular_text
-from hermes_cli.config_set_scalars import _SCALAR_WORDS, _coerce_float, _coerce_int, _legacy_boolean_word, _quoted_bool
+from hermes_cli.config_set_scalars import _legacy_boolean_word, _looks_structured_value, parse_setting_text
 from hermes_cli.config_issues import ConfigIssue, _issue
 from hermes_cli.config_env_refs import (
     _ENV_REF_RE, _env_ref_lookup, _env_ref_var_name, _expand_env_vars, env_snapshot_current, one_override_scope_per_read,
