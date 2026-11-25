@@ -1101,79 +1101,71 @@ def delete_custom_endpoint(endpoint_id: str, profile: Optional[str] = None):
         return response
 
 
-def _saved_custom_endpoint_entry(cfg: dict[str, Any], endpoint_id: str) -> tuple[Any, Optional[dict[str, Any]]]:
-    """The ``(stored_key, entry)`` a Settings row id names: ``providers``, then a legacy
-    ``custom_providers`` row, then the bare ``provider: custom`` main slot (the ``custom`` row)."""
-    stored_key, entry = _resolve_custom_endpoint_entry(cfg.get("providers"), endpoint_id)
-    if entry is not None:
-        return stored_key, entry
-    slug = _custom_endpoint_id(endpoint_id)
-    for item in get_compatible_custom_providers(cfg):
-        if not item.get("provider_key") and _custom_endpoint_id(item.get("name", "")) == slug:
-            return None, item
-    model_cfg = cfg.get("model")
-    if (endpoint_id == "custom" and isinstance(model_cfg, dict)
-            and str(model_cfg.get("provider") or "").strip().lower() == "custom"
-            and any(str(model_cfg.get(f) or "").strip() for f in ENDPOINT_ADDRESS_FIELDS)):
-        return None, model_cfg
-    return None, None
+def _resolve_saved_custom_endpoint_key(endpoint_id: str, base_url: str) -> str:
+    """Return the stored API key for *endpoint_id* when probing the same origin.
 
-
-def _resolve_saved_custom_endpoint_key(endpoint_id: str, base_url: str) -> tuple[str, str]:
-    """``(key, source)`` for a Test on a saved endpoint whose key field is blank.
-
-    The key is the one the runtime would send, picked by the runtime's own probe helpers (the pool
-    owning the endpoint first), but only to the origin it was saved for: the boundary
-    ``_drop_credentials_on_origin_move`` enforces on Save. ``source`` names why no key went out
-    (``"moved"`` / ``"none"``) so a 401 is reported as what it is.
+    Matches the origin boundary enforced by ``_drop_credentials_on_origin_move`` so
+    a Test click on a saved endpoint reuses its stored credential without ever
+    shipping it to a different scheme, host, or port.
     """
-    from hermes_cli import runtime_provider as rp
-    from hermes_cli.runtime_provider_custom import _named_entry_probe_key, main_endpoint_key_for
+    from agent.secret_scope import get_secret_str
     from utils import same_base_url_origin
 
     cfg = load_config()
-    stored_key, entry = _saved_custom_endpoint_entry(cfg, endpoint_id)
+    _stored_key, entry = _resolve_custom_endpoint_entry(cfg.get("providers"), endpoint_id)
+    if entry is None:
+        slug = _custom_endpoint_id(endpoint_id)
+        for item in get_compatible_custom_providers(cfg):
+            if not item.get("provider_key") and _custom_endpoint_id(item.get("name", "")) == slug:
+                entry = item
+                break
+    if entry is None and endpoint_id == "custom":
+        model_cfg = cfg.get("model")
+        if isinstance(model_cfg, dict) and str(model_cfg.get("provider") or "").strip().lower() == "custom":
+            if any(str(model_cfg.get(f) or "").strip() for f in ENDPOINT_ADDRESS_FIELDS):
+                entry = model_cfg
     if not isinstance(entry, dict):
-        return "", "none"
-    saved_url = next((url for url in (str(entry.get(f) or "").strip() for f in ENDPOINT_ADDRESS_FIELDS) if url), "")
-    if not saved_url:
-        return "", "none"
-    if entry is cfg.get("model"):
-        key = main_endpoint_key_for(entry, saved_url)
-    else:
-        key = _named_entry_probe_key(rp, {**entry, "provider_key": stored_key or entry.get("provider_key")}, saved_url)
-    if not key or _ENV_REF_RE.fullmatch(key):
-        return "", "none"
-    if not same_base_url_origin(saved_url, base_url):
-        return "", "moved"
-    return key, "saved"
+        return ""
 
+    saved_url = next(
+        (str(entry.get(f) or "").strip() for f in ENDPOINT_ADDRESS_FIELDS if str(entry.get(f) or "").strip()),
+        "",
+    )
+    if not saved_url or not same_base_url_origin(saved_url, base_url):
+        return ""
 
-# What a 401/403 means depends on which key (if any) the probe sent.
-_KEY_REJECTED_MESSAGES = {
-    "typed": "The endpoint rejected the API key.",
-    "saved": "The endpoint rejected the API key saved for this endpoint.",
-    "moved": ("The endpoint needs an API key. The key saved for this endpoint is for a different "
-              "address, so it was not sent here: enter the key for this address."),
-    "none": "The endpoint needs an API key and none was sent: enter one.",
-}
+    key_env = str(entry.get("key_env") or entry.get("api_key_env") or "").strip()
+    if key_env:
+        secret = get_secret_str(key_env, "").strip()
+        if secret:
+            return secret
+    plaintext = str(entry.get("api_key") or "").strip()
+    if plaintext and not _ENV_REF_RE.fullmatch(plaintext):
+        return plaintext
+
+    try:
+        from hermes_cli import runtime_provider as rp
+        from hermes_cli.runtime_provider_custom import _pool_probe_key
+
+        pooled = (_pool_probe_key(rp, saved_url, _stored_key or entry.get("name")) or "").strip()
+        if pooled and not _ENV_REF_RE.fullmatch(pooled):
+            return pooled
+    except (ImportError, OSError, ValueError, KeyError, TypeError, AttributeError, RuntimeError):
+        _log.debug("pool probe key lookup failed for %s", endpoint_id, exc_info=True)
+    return ""
 
 
 @router.post("/api/providers/custom-endpoints/validate")
 async def validate_custom_endpoint(body: CustomEndpointUpdate, profile: Optional[str] = None):
-    """Probe a custom endpoint by calling its OpenAI-compatible /models URL.
-
-    A blank key field on a saved endpoint (``api_key`` omitted, ``id`` set) probes with the key
-    on file in *profile*; an explicit ``""`` probes keyless."""
+    """Probe a custom endpoint by calling its OpenAI-compatible /models URL."""
     base_url = (body.base_url or "").strip().rstrip("/")
     if not base_url:
         return {"ok": False, "reachable": True, "message": "Enter an endpoint URL first.", "models": []}
 
     api_key = body.api_key.strip() if body.api_key is not None else ""
-    key_source = "typed" if api_key else "none"
     endpoint_id = (body.id or "").strip()
     if body.api_key is None and endpoint_id:
-        api_key, key_source = await config_scoped_to_thread(
+        api_key = await config_scoped_to_thread(
             profile, lambda: _resolve_saved_custom_endpoint_key(endpoint_id, base_url)
         )
 
@@ -1185,7 +1177,7 @@ async def validate_custom_endpoint(body: CustomEndpointUpdate, profile: Optional
     if resp is None:
         return {"ok": False, "reachable": False, "message": f"Could not reach {base_url}/models.", "models": []}
     if resp.status_code in (401, 403):
-        return {"ok": False, "reachable": True, "message": _KEY_REJECTED_MESSAGES[key_source], "models": []}
+        return {"ok": False, "reachable": True, "message": "The endpoint rejected the API key.", "models": []}
     if not resp.is_success:
         return {"ok": False, "reachable": True, "message": f"Endpoint returned HTTP {resp.status_code}.", "models": []}
     # ``models`` stays the bare id list older clients read; ``model_details`` keeps the
@@ -1262,16 +1254,13 @@ def _probe_response_rank(resp: Any) -> int:
     return 2
 
 
-async def _probe_openai_compatible_models(base_url: str, headers: Optional[dict], *,
-                                          connectivity: bool = False) -> tuple[str, Any]:
+async def _probe_openai_compatible_models(base_url: str, headers: Optional[dict]) -> tuple[str, Any]:
     """GET ``{base}/models``, then ``{base}/v1/models`` (or the ``/v1``-stripped variant) when the
     first does not return a usable model list. Returns ``(resolved_base_url, response)`` — the base
     that served the model list is what the caller must PERSIST: the runtime appends
     ``/chat/completions`` to the saved URL verbatim, so a bare host root that only "detected" via
     ``/v1/models`` would 404 every chat (#65488). ``response`` is None when no candidate could be
-    reached at all. ``connectivity`` (onboarding, which then asks for a model name) takes any success
-    over any error but a refused key at the URL as typed, and that URL over the alternate unless only
-    the alternate lists models."""
+    reached at all."""
     base = base_url.rstrip("/")
     alternate = base[:-3].rstrip("/") if base.lower().endswith("/v1") else base + "/v1"
     resolved, resp = base, None
@@ -1285,11 +1274,6 @@ async def _probe_openai_compatible_models(base_url: str, headers: Optional[dict]
             # Keep the most informative response: a real JSON model list or 401/403 from /v1
             # must not be overwritten by a 200 HTML SPA catch-all on the alternate path.
             rank = _probe_response_rank(candidate_resp)
-            if connectivity and candidate_resp.is_success:
-                if candidate == base and rank >= 4:
-                    return candidate, candidate_resp
-                if best_rank != 3:  # a refused key at the URL as typed still wins
-                    rank = max(rank, 4)
             if resp is None or rank > best_rank:
                 resolved, resp, best_rank = candidate, candidate_resp, rank
             if best_rank == 5:
@@ -1371,7 +1355,7 @@ async def validate_provider_credential(body: EnvVarUpdate, request: Request):
     if key == "OPENAI_BASE_URL":
         api_key = (body.api_key or "").strip()
         headers = {"Authorization": f"Bearer {api_key}"} if api_key else None
-        resolved, resp = await _probe_openai_compatible_models(value, headers, connectivity=True)
+        resolved, resp = await _probe_openai_compatible_models(value, headers)
         url = resolved + "/models"
         if resp is None:
             return {"ok": False, "reachable": False, "message": f"Could not reach {url}."}
