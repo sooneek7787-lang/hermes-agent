@@ -261,7 +261,19 @@ def _build_delivery(event: str, target: WebhookTarget, body: bytes, delivery_id:
     if target.secret:
         digest = hmac.new(target.secret.encode("utf-8"), body, hashlib.sha256).hexdigest()
         headers["X-Hermes-Signature-256"] = f"sha256={digest}"
-    return {"url": target.url, "label": target.label, "event": event, "body": body, "headers": headers, "timeout": target.timeout}
+    return {"url": target.url, "label": target.label, "event": event, "body": body, "headers": headers,
+            "timeout": target.timeout, "secret": target.secret}
+
+
+def _attempt_headers(delivery: dict[str, Any]) -> dict[str, str]:
+    """Headers for one POST attempt.  Generic V2 (HMAC of "<timestamp>.<body>") is the timestamp-bound
+    scheme a Hermes inbound route accepts (body-only MACs are rejected as replayable, #154153), so
+    Hermes -> Hermes works (#127471); it is signed per attempt so a backed-up queue never sends a
+    timestamp already outside the receiver's replay window."""
+    if not delivery.get("secret"):
+        return delivery["headers"]
+    from hermes_cli.webhook import generic_v2_signature_headers
+    return {**delivery["headers"], **generic_v2_signature_headers(delivery["secret"], delivery["body"])}
 
 
 def _enqueue(delivery: dict[str, Any]) -> None:
@@ -313,7 +325,7 @@ def _deliver(delivery: dict[str, Any]) -> None:
     event, label = delivery["event"], delivery["label"]
     last_error = ""
     for attempt in range(1, MAX_DELIVERY_ATTEMPTS + 1):
-        req = urlrequest.Request(delivery["url"], data=delivery["body"], headers=delivery["headers"], method="POST")
+        req = urlrequest.Request(delivery["url"], data=delivery["body"], headers=_attempt_headers(delivery), method="POST")
         try:
             with _opener.open(req, timeout=delivery["timeout"]) as resp:
                 status = getattr(resp, "status", 200)
