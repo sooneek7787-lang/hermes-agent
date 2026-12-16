@@ -19,6 +19,10 @@ requires_env:
     prompt: "Path to SA JSON (or empty for ADC)"
     password: true
 optional_env:
+  - name: GOOGLE_APPLICATION_CREDENTIALS
+    description: "Path to the Application Default Credentials file. Consulted when GOOGLE_CHAT_SERVICE_ACCOUNT_JSON is set, to detect ADC borrowing another profile's service account under multiplexing."
+    prompt: "ADC credentials path (optional)"
+    password: false
   - name: GOOGLE_CHAT_HTTP_EVENTS_URL
     description: "Authenticated HTTP endpoint for Chat message events."
     prompt: "HTTP events callback URL"
