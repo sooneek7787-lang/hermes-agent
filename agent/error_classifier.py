@@ -1064,7 +1064,7 @@ def _has_content_policy_code(c: _Ctx) -> bool:
     ``error.metadata.error_type``, or the ``error.error_type`` its Anthropic skin sends."""
     err = _error_obj(c.body)
     meta = err.get("metadata")
-    typed = (err.get("error_type"), meta.get("error_type") if isinstance(meta, dict) else None)
+    typed = (err.get("type"), err.get("error_type"), meta.get("error_type") if isinstance(meta, dict) else None)
     return c.code in _CONTENT_POLICY_CODES or any(
         isinstance(t, str) and t.strip().lower() in _CONTENT_POLICY_CODES for t in typed)
 
