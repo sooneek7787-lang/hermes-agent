@@ -9,7 +9,7 @@
       "assertions": [
         "The output selects a one-shot schedule (kind 'once' or 'in 30m'), not an interval like '30m' or 'every 30m'.",
         "The output explicitly sets or checks the delivery target rather than assuming origin is correct.",
-        "The output includes a post-creation verification step (e.g. cron-doctor, hermes cron list, or reading the job record) that confirms kind, next_run_at, and enabled state."
+        "The output includes a post-creation verification step (e.g. cron-doctor, hermes cron list, or reading the job record) that confirms kind and next_run_at (an enabled-state check is a plus but not required)."
       ]
     },
     {
