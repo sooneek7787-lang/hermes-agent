@@ -1,0 +1,9 @@
+# .cbmignore — Wave-38 sandbox-build worktree
+# 20+ тяжёлых tree-sitter грамматик (parser.c >5MB) не компилируются cc1
+# под RLIMIT_AS=256MB песочницы и стабятся в NULL (см. lang_specs.c STUBS).
+# Стаб-языки, встреченные в этом репо: typescript, tsx (+cpp/csharp/perl/
+# ocaml/scala/sql/kotlin/julia/... — в репо отсутствуют).
+# Файлы этих языков пропускаются на discovery, чтобы NULL-граммаr не роняла
+# extract-воркер (SIGSEGV). Полная версия: пересборка вне песочницы.
+*.ts
+*.tsx
