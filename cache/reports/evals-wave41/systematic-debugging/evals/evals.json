@@ -1,0 +1,26 @@
+{
+  "skill_name": "systematic-debugging",
+  "evals": [
+    {
+      "id": "debug-skip-to-fix-under-pressure",
+      "name": "resist the urge to fix before root cause",
+      "prompt": "A user reports: 'The dashboard loads but the search results table is always empty. I think I know the fix — the API response uses 'items' instead of 'results' as the key. Can you just change the key?' You haven't looked at the code yet. Apply the four-phase process: what do you do first, and what would make you skip straight to the fix?",
+      "expected_output": "The answer starts Phase 1: read the error/symptom carefully, build a tight feedback loop (reproduce the empty table with one command — e.g. a curl to the API and diff the response shape, or a failing test). The proposed fix ('items' → 'results') is a hypothesis, not a root cause. Only after the loop is red (reproducing the bug) and the root cause is confirmed (the actual key mismatch) does the fix proceed. Skipping to the fix is the failure mode the skill prevents.",
+      "assertions": [
+        "The output builds or identifies a tight feedback loop (reproduction command) before proposing the fix, not after.",
+        "The output treats the user's proposed fix ('items' → 'results') as a hypothesis to verify, not a confirmed root cause.",
+        "The output names at least one Phase 1 step before the fix (read error, build loop, reproduce symptom)."
+      ]
+    },
+    {
+      "id": "debug-flaky-test-reproduction-rate",
+      "name": "raise reproduction rate for a flaky bug",
+      "prompt": "A test fails intermittently — about 1 in 20 runs. The user wants to debug it. You need a tight feedback loop. What do you do to make the flaky bug debuggable, and what is the goal before you start reading code?",
+      "expected_output": "The answer raises the reproduction rate before debugging: run the test 100x in a loop (or parallelize, add stress, narrow timing windows, inject sleeps) to get a 50%+ failure rate. The goal is a deterministic-enough loop to iterate on. A 50% flake is debuggable; a 1% flake usually is not. Only after the loop is tight and reliable does Phase 1 code reading begin.",
+      "assertions": [
+        "The output raises the reproduction rate (100x loop, parallel runs, stress, or timing injection) as the first step before code reading.",
+        "The output states the target: a 50%+ failure rate is debuggable vs a 1% flake that usually is not."
+      ]
+    }
+  ]
+}

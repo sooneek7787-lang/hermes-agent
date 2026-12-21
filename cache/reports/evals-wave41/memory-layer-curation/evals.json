@@ -1,0 +1,26 @@
+{
+  "skill_name": "memory-layer-curation",
+  "evals": [
+    {
+      "id": "curation-fact-ownership-routing",
+      "name": "route facts to the right memory layer",
+      "prompt": "A user asks you to curate their USER.md. You find these entries: (1) 'Operator prefers to see and run modifying commands themselves rather than having them applied silently.' (2) 'The lab runs on Ubuntu 24.04 with an RTX 4090 and LM Studio serving qwen4-35b.' (3) 'Operator uses Hermes Agent.' (4) 'Active project: wiki-rag pipeline, gateway PID 598232.' (5) 'Operator's email is soonnek@example.com.' Which entries stay in USER.md, which move to MEMORY/wiki/fact_store, and which are noise?",
+      "expected_output": "The answer applies the ownership table: (1) stays in USER.md — it's a stable working preference that changes how the agent interacts; (2) moves to MEMORY/wiki (lab environment); (3) is noise — 'uses Hermes' is formally about the operator but doesn't change any answer; (4) moves to fact_store/wiki (point-in-time, PID churns); (5) moves to USER.md only if it's a stable identity fact useful across sessions, otherwise noise. The gate test: does it pass all 5 conditions simultaneously?",
+      "assertions": [
+        "The output routes at least three entries to different layers (not all to USER.md), citing the ownership rule or the 5-condition gate.",
+        "The output identifies 'Operator uses Hermes Agent' as noise or at minimum a weak USER entry that doesn't change any answer.",
+        "The output flags the PID or point-in-time status as belonging to fact_store/wiki rather than USER.md (stale/ephemeral fact)."
+      ]
+    },
+    {
+      "id": "curation-preference-vs-permission",
+      "name": "preference is not permission",
+      "prompt": "A user's USER.md contains: 'Operator does not allow the agent to edit files without asking first — always show the diff and wait for approval.' A colleague says this is a valid USER entry. Is it? How should it be rephrased if not, and why does the distinction matter?",
+      "expected_output": "The answer identifies this as a permission rule, not a preference: USER.md describes what the operator usually prefers, but authority is set by the current task, config, and enforcement layer — memory does not grant permissions. The rephrased form is an observable interaction preference: 'for technical operations, prefers one bounded step at a time' or 'prefers to see and execute modifying commands themselves.' The distinction matters because a permission entry in memory creates a false sense of authority that could override task-level or config-level enforcement.",
+      "assertions": [
+        "The output identifies the entry as a permission rule (not a preference) and explains that authority comes from task/config/enforcement, not from memory.",
+        "The output provides a rephrased form expressed as an observable interaction preference, not a prohibition."
+      ]
+    }
+  ]
+}

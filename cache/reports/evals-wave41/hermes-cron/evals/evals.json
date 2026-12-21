@@ -1,0 +1,37 @@
+{
+  "skill_name": "hermes-cron",
+  "evals": [
+    {
+      "id": "cron-remind-in-30min",
+      "name": "remind me in 30 minutes",
+      "prompt": "The user says: 'Remind me about the dentist appointment in 30 minutes. I'm in the Telegram chat with the agent.' They have no existing cron jobs. Walk through what lifecycle action to pick, the schedule kind, and the delivery setup. After creating it, how do you verify the change took effect?",
+      "expected_output": "The answer picks schedule kind 'once' (not interval), uses 'in 30m' or equivalent one-shot form, sets deliver deliberately (not just relying on origin), and after creation verifies via cron-doctor or hermes cron list that kind=once, next_run_at is set, and enabled=true.",
+      "assertions": [
+        "The output selects a one-shot schedule (kind 'once' or 'in 30m'), not an interval like '30m' or 'every 30m'.",
+        "The output explicitly sets or checks the delivery target rather than assuming origin is correct.",
+        "The output includes a post-creation verification step (e.g. cron-doctor, hermes cron list, or reading the job record) that confirms kind, next_run_at, and enabled state."
+      ]
+    },
+    {
+      "id": "cron-job-fired-twice",
+      "name": "diagnose a job that fired twice",
+      "prompt": "A user reports: 'My daily digest job fired twice yesterday — I got two messages in my Telegram chat.' The job is an interval job at '0 9 * * *'. The cron-doctor output shows the job exists and is enabled. How do you diagnose whether the job fired twice at the scheduler level or the delivery was duplicated, and what would you check?",
+      "expected_output": "The answer distinguishes scheduler-level double-fire from delivery duplication: check the job's recent run history (cron-doctor --job <id>) for two completed runs vs one run with two deliveries, check the ticker stamps and last tick error, and look at whether two gateway processes or a restart mid-tick could have caused a duplicate dispatch. It identifies specific checks, not just 'look at the logs'.",
+      "assertions": [
+        "The output distinguishes between a scheduler-level double-fire (two runs in history) and a delivery-level duplication (one run, two messages).",
+        "The output references cron-doctor --job <id> or equivalent job-level run history as the first diagnostic step.",
+        "The output names at least two concrete things to check beyond 'look at logs' (e.g. ticker stamps, last tick error, gateway restart during tick, duplicate job entries by meaning)."
+      ]
+    },
+    {
+      "id": "cron-no-agent-quiet-watchdog",
+      "name": "quiet watchdog without waking the model",
+      "prompt": "A user wants a watchdog that checks disk usage every 10 minutes and only alerts them if usage exceeds 90%. Most checks should be silent. Which cron mode should they use, and how does the job stay quiet on the runs that don't need an alert?",
+      "expected_output": "The answer identifies the 'script without no_agent' or 'no_agent: true + script' mode: a script checks disk usage and prints the alert message only when threshold is exceeded (stdout is the message), or returns empty stdout / '{\"wakeAgent\": false}' to stay silent. It does not recommend a normal LLM job with '[SILENT]' as the primary answer, though that's also valid.",
+      "assertions": [
+        "The output identifies the script-based mode (no_agent or pre-check script) as the correct approach for a threshold-based alert watchdog.",
+        "The output explains the silence mechanism: empty stdout or '{\"wakeAgent\": false}' keeps the agent from waking when the threshold is not met."
+      ]
+    }
+  ]
+}
