@@ -1,0 +1,27 @@
+{
+  "skill_name": "hermes-troubleshooting",
+  "evals": [
+    {
+      "id": "troubleshoot-disk-io-error-deleted-wal",
+      "name": "disk I/O error with deleted WAL inodes",
+      "prompt": "Every time a Hermes agent spawns, the log shows 'disk I/O error' on state.db. The gateway process has been running for days. You check lsof and see entries like '/home/soonnek/.hermes/state.db-wal (deleted)'. How do you diagnose and fix this without losing data?",
+      "expected_output": "The answer identifies the deleted-inode sidecar problem: a long-lived gateway process holds deleted WAL/SHM file descriptors after a file replacement or VACUUM. It checks lsof -p <MainPID> | grep 'DEL.*\\.db-\\(shm\\|wal\\)', confirms only a gateway restart closes the FD, and notes that in-place VACUUM via 'hermes sessions optimize --force' works under a live gateway while the restart closes the held FDs. It does not recommend deleting WAL files manually.",
+      "assertions": [
+        "The output names the deleted-inode / deleted-WAL pattern as the root cause (long-lived process holds deleted sidecar file descriptors).",
+        "The output uses lsof -p <MainPID> to confirm the deleted WAL/SHM descriptors, not just 'check the logs'.",
+        "The output identifies a gateway restart (not manual WAL deletion) as the fix, and mentions 'hermes sessions optimize --force' as the in-place VACUUM that works under a live gateway."
+      ]
+    },
+    {
+      "id": "troubleshoot-memory-provider-not-activating",
+      "name": "plugin with bundled name doesn't activate",
+      "prompt": "A user installs a custom memory provider plugin at ~/.hermes/plugins/memory/my_provider/ and sets memory.provider = 'memory' in config.yaml. They expect it to be used, but the built-in provider keeps serving queries. How do you diagnose why the plugin isn't activating?",
+      "expected_output": "The answer explains the bundled-wins-on-name-collision rule: plugins/memory/__init__.py searches bundled → $HERMES_HOME/plugins/ → project → pip, and bundled wins on name collisions. The fix is to use a distinct provider name (e.g. 'my_provider') and set memory.provider to that name. It also notes that file presence is not enough — an integration test or 'hermes memory status' check is needed to confirm which provider is actually serving requests.",
+      "assertions": [
+        "The output explains the name-collision rule: bundled providers win over plugin providers when they share the same name.",
+        "The output recommends a distinct provider name (not the same as the built-in) and setting memory.provider to that name.",
+        "The output notes that file presence alone is insufficient — a status check or integration test confirms which provider is actually active."
+      ]
+    }
+  ]
+}

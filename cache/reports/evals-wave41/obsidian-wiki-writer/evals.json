@@ -1,0 +1,27 @@
+{
+  "skill_name": "obsidian-wiki-writer",
+  "evals": [
+    {
+      "id": "wiki-ingest-deduplicate-before-write",
+      "name": "ingest operation checks for existing page first",
+      "prompt": "A user asks you to ingest a new research summary about RAG reranker calibration into the Obsidian wiki. The wiki already has a page about 'rag-retrieval-calibration' in concepts/. Walk through the ingest operation step by step: what do you check before writing, where does the page go, and what do you update after?",
+      "expected_output": "The answer: (1) runs a RAG query first to check if a page already exists (not blindly create); (2) places the page in concepts/ or entities/ by slug (lowercase, hyphens); (3) uses page-template.md; (4) updates index.md (pointer + one-line purpose) and appends to log.md; (5) adds at least 2 outgoing wikilinks; (6) does NOT re-index with rag-run update alone for canon changes — if it's a canon change, runs the full rag-update.sh chain.",
+      "assertions": [
+        "The output checks for an existing page before creating one (RAG query or equivalent deduplication step), not blindly writing.",
+        "The output updates both index.md (with a pointer) and log.md (append-only) after creating or updating the page.",
+        "The output adds at least 2 outgoing wikilinks (cross-references) to the new page."
+      ]
+    },
+    {
+      "id": "wiki-lint-broken-links-fix",
+      "name": "lint pass fixes broken wikilinks without deleting",
+      "prompt": "A wiki audit (wiki-audit.py) reports 6 broken wikilinks: 3 are links to pages in concepts/ that don't exist yet, 2 are links to a .canvas file, and 1 is a link to 'Memory/USER.md' (which lives at the vault root, not in the wiki). The user wants to fix the broken links. What are the correct fixes for each class, and what must never be done?",
+      "expected_output": "The answer classifies the three classes: (1) missing concepts/ pages — create minimal stub pages or redirect/archive-mark; (2) non-md targets (.canvas) — separate class, wiki-audit resolves non-md targets only via os.path.exists(root/target), so create a stub directly in _Hermes/Wiki/; (3) 'Memory/USER.md' — resolves by basename without extension, so it's a false positive if USER.md exists at the vault root (not a real broken link). Never delete pages — only archive or merge. The symlink alias (wiki/ → _Hermes/Wiki) must be deduplicated in the scan to avoid double-counting.",
+      "assertions": [
+        "The output distinguishes at least two classes of broken links (missing md pages vs non-md targets vs basename-resolution false positives) rather than treating all 6 the same.",
+        "The output notes that non-md targets (.canvas) need a stub directly in _Hermes/Wiki/ (not a subdirectory) for wiki-audit to resolve them.",
+        "The output states that pages are never deleted — only archived or merged."
+      ]
+    }
+  ]
+}

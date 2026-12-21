@@ -1,0 +1,26 @@
+{
+  "skill_name": "verification-before-completion",
+  "evals": [
+    {
+      "id": "verify-tests-pass-claim",
+      "name": "claim tests pass without running them",
+      "prompt": "An agent finishes implementing a feature. It says: 'I've added the search endpoint, the code looks correct, and I'm confident the tests should pass now. Ready to commit.' No test command has been run in this message. Apply the verification-before-completion gate: what does the agent need to do before claiming the work is complete?",
+      "expected_output": "The answer applies the gate function: (1) IDENTIFY what command proves the claim (the test runner); (2) RUN the full command fresh; (3) READ full output, check exit code and failure count; (4) VERIFY output confirms the claim; (5) only then state 'tests pass' with evidence. It flags the red flags: 'should pass', 'looks correct', 'confident' — all are rationalization patterns, not evidence. The previous run's output doesn't count if it wasn't run in this message.",
+      "assertions": [
+        "The output identifies at least two red-flag phrases from the agent's statement ('should pass', 'looks correct', 'confident') as rationalization patterns.",
+        "The output specifies the gate steps: identify the command, run it fresh, read full output with exit code, then make the claim — not just 'run the tests'.",
+        "The output does not accept the agent's own confidence or a previous run as sufficient evidence."
+      ]
+    },
+    {
+      "id": "verify-agent-delegation-result",
+      "name": "subagent reports success — verify independently",
+      "prompt": "A delegated subagent completes a task and reports: 'Task complete. I added the new config field and verified it works.' You have not seen any command output from the subagent. What do you check before accepting the report, and what counts as evidence?",
+      "expected_output": "The answer applies the agent-delegation pattern: check the VCS diff (git diff or file changes) to confirm changes were actually made, then run the verification command independently (not trusting the agent's report). Evidence is the diff showing real changes and a fresh verification run with output — not the agent's success report. A subagent saying 'verified it works' is the same as an agent saying 'tests pass' without evidence.",
+      "assertions": [
+        "The output identifies the VCS diff (git diff or equivalent) as the first independent check that changes were actually made.",
+        "The output does not accept the subagent's self-reported 'verified it works' as sufficient — it requires independent verification."
+      ]
+    }
+  ]
+}

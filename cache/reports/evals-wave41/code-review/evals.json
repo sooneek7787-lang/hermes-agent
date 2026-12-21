@@ -1,0 +1,27 @@
+{
+  "skill_name": "code-review",
+  "evals": [
+    {
+      "id": "review-dict-return-should-be-model",
+      "name": "raw dict return in a handler violates type-safety rule",
+      "prompt": "A PR adds this code to api/http.py:\n\n```python\nasync def get_user(user_id: str) -> dict:\n    row = await conn.fetchrow('SELECT * FROM users WHERE id = $1', user_id)\n    return {'name': row['name'], 'email': row['email'], 'created_at': row['created_at']}\n```\n\nReview it against the project's code standards. What violations does it contain?",
+      "expected_output": "The review identifies: (1) raw dict return — the project requires Pydantic BaseModel or dataclass for any structured data with known keys, not raw dicts; (2) direct DB access in the API router — handlers must not call conn.fetchrow or build SQL; persistence lives in MemoryEngine; (3) dict.get() pattern with no validation — silent failures on missing keys. The fix: parse into a Pydantic model at the boundary, move the query to the engine layer, and use typed model attributes.",
+      "assertions": [
+        "The review flags the raw dict return type as a violation of the 'never use raw dict for structured data' rule.",
+        "The review flags direct database access (conn.fetchrow) in the API router as a violation — handlers must delegate to the engine layer.",
+        "The review does not just say 'add type hints' but names the specific rule or pattern violated (dict return, engine layer, or both)."
+      ]
+    },
+    {
+      "id": "review-missing-test-coverage",
+      "name": "new feature added without regression test",
+      "prompt": "A developer adds a new endpoint POST /api/memories/search that calls MemoryEngine.search(). The endpoint works and returns results. They open a PR titled 'Add memory search endpoint' with only the handler code and no test file. What does the review check beyond the handler code itself?",
+      "expected_output": "The review checks: (1) missing test coverage — a new endpoint needs at least a regression test; (2) the handler's request/response models (Pydantic, not raw dict); (3) that the engine method is the right layer (handler calls engine, doesn't query DB directly); (4) status code mapping (None return → 404, etc.); (5) that the test suite actually runs (not just 'should work').",
+      "assertions": [
+        "The review flags the missing test as a blocking or near-blocking finding, not just a suggestion.",
+        "The review checks the handler's data types (request/response as Pydantic models, not raw dict) or the engine-layer delegation.",
+        "The review does not accept 'it works' or 'the endpoint returns results' as sufficient evidence without a test."
+      ]
+    }
+  ]
+}
