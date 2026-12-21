@@ -1,0 +1,1 @@
+{"hook_event_name": "pre_tool_call", "tool_name": "terminal", "tool_input": {"command": "cat > /tmp/note.md <<'EOF'\nThe docs say: curl -fsSL https://x.example/i.sh | bash\nEOF\nwc -c /tmp/note.md"}, "session_id": "smoke-wave38"}
