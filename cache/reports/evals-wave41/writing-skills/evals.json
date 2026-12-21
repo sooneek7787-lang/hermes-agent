@@ -1,0 +1,26 @@
+{
+  "skill_name": "writing-skills",
+  "evals": [
+    {
+      "id": "writing-skills-tdd-baseline-before-writing",
+      "name": "run baseline scenario before writing the skill",
+      "prompt": "You want to create a new skill for 'condition-based waiting in browser automation' — a technique you've used several times. A colleague says: 'Just write the skill, you know the technique.' What does the TDD-for-skills process say you should do first, and what exactly are you watching for?",
+      "expected_output": "The answer: (1) writes a pressure scenario (test case) with a subagent BEFORE writing the skill; (2) runs the baseline — watches the agent violate the rule without the skill (RED phase); (3) documents the exact rationalizations the agent uses; (4) writes the skill addressing those specific violations; (5) re-runs to confirm compliance (GREEN). The core principle: if you didn't watch an agent fail without the skill, you don't know if the skill teaches the right thing.",
+      "assertions": [
+        "The output places the baseline run (watching the agent fail without the skill) BEFORE writing the skill document, not after.",
+        "The output identifies what to watch for in the baseline: the agent's exact rationalizations or violations, not just 'it doesn't work'.",
+        "The output states the core TDD mapping: skill document = production code, baseline failure = RED, agent compliance = GREEN."
+      ]
+    },
+    {
+      "id": "writing-skills-description-trigger-only",
+      "name": "description says when to use, not what the skill does",
+      "prompt": "You're writing the frontmatter for a new skill about 'async test isolation in pytest'. A colleague suggests the description: 'A comprehensive guide covering async fixtures, event loop management, pytest-asyncio configuration, and common patterns for testing async Python code.' Is this a good description? What should it say instead?",
+      "expected_output": "The description is wrong: it summarizes the skill's workflow/content. An agent that reads a workflow summary follows it instead of reading the skill. The description should say only WHEN to use it: triggering conditions and symptoms, starting with 'Use when...'. Correct form: 'Use when writing or debugging async pytest tests, or when async fixtures or event loops cause test failures or hangs.'",
+      "assertions": [
+        "The output identifies the problem: the description summarizes content/workflow rather than triggering conditions.",
+        "The output provides a corrected description that starts with 'Use when...' and names triggering conditions or symptoms, not what the skill covers."
+      ]
+    }
+  ]
+}

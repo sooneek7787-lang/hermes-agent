@@ -1,0 +1,25 @@
+{
+  "skill_name": "gh-github-study",
+  "evals": [
+    {
+      "id": "gh-study-license-dual-check",
+      "name": "license check requires two sources",
+      "prompt": "An agent reports back from a GitHub study: 'Found a great repo for RAG scoring — starz-ai/rag-scorer, 1.2k stars. License looks fine, probably MIT.' You're about to adapt code from it. What license verification steps does the skill require before you trust this, and what does NOASSERTION mean?",
+      "expected_output": "The answer requires two license sources: (1) gh api repos/<owner>/<repo> --jq '.license.spdx_id' AND (2) the raw LICENSE file. NOASSERTION is not automatic copyleft — it means the SPDX field is unset and the raw text must be read to classify (could be AGPL or CC-BY). SPDX null and unavailable raw LICENSE is not a green light: if neither confirms, take only the idea/algorithm, not the code. The agent's 'probably MIT' is a hypothesis, not a verification.",
+      "assertions": [
+        "The output requires two independent license sources: the gh api SPDX field AND the raw LICENSE file text.",
+        "The output explains NOASSERTION correctly: it means SPDX is unset (unknown), not that it's automatically AGPL — the raw text must be read to classify."
+      ]
+    },
+    {
+      "id": "gh-study-baseline-before-search",
+      "name": "baseline status before GitHub search",
+      "prompt": "The operator asks you to study GitHub for community solutions to improve the RAG retrieval quality. You're about to start searching. What do you do before the first gh search call, and what counts as a confirmed gap worth searching for?",
+      "expected_output": "The answer: (1) reads the current project brief but treats it as a dated snapshot — verifies specific claims against live status/config/state; (2) captures baseline doctor/status, relevant tests, and eval before searching; (3) searches per confirmed gap, not 'generally about the community'; (4) distinguishes 'already implemented', 'code exists but disabled/opt-in', and 'only promised in docs' — only the first closes the question. A gap is confirmed when live state shows it's actually missing, not just when the brief says so.",
+      "assertions": [
+        "The output captures a baseline (doctor/status, tests, or eval) before the first GitHub search, not after.",
+        "The output distinguishes at least two states of 'gap': already implemented, code exists but disabled, or only promised in docs — not all the same."
+      ]
+    }
+  ]
+}

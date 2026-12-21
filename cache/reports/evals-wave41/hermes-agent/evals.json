@@ -1,0 +1,35 @@
+{
+  "skill_name": "hermes-agent",
+  "evals": [
+    {
+      "id": "hermes-agent-config-vs-env-secrets",
+      "name": "settings go in config.yaml, secrets in .env",
+      "prompt": "A user wants to set up a new API key for a provider and change the display interface to TUI. They ask: 'Should I put the API key and the interface setting in ~/.hermes/.env or config.yaml?' What is the correct split, and what command do you use to change the interface setting without hand-editing the file?",
+      "expected_output": "The answer: API key goes in ~/.hermes/.env (secrets only); display.interface: tui goes in ~/.hermes/config.yaml (settings). The command to change it without hand-editing: 'hermes config set display.interface tui'. Hand-editing config.yaml risks indent corruption that breaks the file and the live gateway.",
+      "assertions": [
+        "The output places the API key in .env and the interface setting in config.yaml (not both in the same file).",
+        "The output names 'hermes config set' (or equivalent CLI) as the way to change the setting, not hand-editing the YAML."
+      ]
+    },
+    {
+      "id": "hermes-agent-negative-answer-check-llms-txt",
+      "name": "check llms.txt before answering 'Hermes can't do that'",
+      "prompt": "A user asks: 'Does Hermes support webhook-triggered runs?' You're not sure — it's not mentioned in the skill body you have loaded. You're about to say 'I'm not sure, Hermes may not support that.' What do you check first, and what is the difference between 'Hermes ships it' and 'it's enabled on this instance'?",
+      "expected_output": "The answer: (1) fetch https://hermes-agent.nousresearch.com/docs/llms.txt (or curl it) — it indexes every documentation page; (2) find the webhooks page and confirm the feature exists upstream; (3) to check if it's enabled on THIS instance, look at config.yaml (plugins.enabled, mcp_servers, hooks). Shipped ≠ enabled: the index tells you what exists, config tells you what's running. Never answer 'Hermes can't do that' from memory.",
+      "assertions": [
+        "The output fetches llms.txt (or the docs index) before giving a negative or uncertain answer about a feature.",
+        "The output distinguishes 'feature exists upstream' (llms.txt) from 'enabled on this instance' (config.yaml check)."
+      ]
+    },
+    {
+      "id": "hermes-agent-profile-safe-paths",
+      "name": "resolve HERMES_HOME not hardcoded ~/.hermes",
+      "prompt": "A user runs two Hermes profiles: 'default' and 'cto'. They write a script that reads ~/.hermes/config.yaml to get the model name. The cto profile has a different config. What is wrong with the script, and how should it resolve the path?",
+      "expected_output": "The answer: the script hardcodes ~/.hermes instead of using $HERMES_HOME. When the cto profile is active, HERMES_HOME points to ~/.hermes/profiles/cto/, so the script reads the wrong config. The fix: use os.environ['HERMES_HOME'] (or get_hermes_home() in Python) to resolve the real home, never hardcode ~/.hermes. In code, use get_hermes_home(); in shell, use $HERMES_HOME.",
+      "assertions": [
+        "The output identifies the hardcoded ~/.hermes path as the bug — it ignores the active profile's HERMES_HOME.",
+        "The output recommends $HERMES_HOME (or get_hermes_home() in code) as the correct resolution, not a hardcoded path."
+      ]
+    }
+  ]
+}
