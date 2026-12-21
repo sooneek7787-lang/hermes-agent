@@ -1,0 +1,14 @@
+{
+  "model": "qwen4-35b-basalt-v6-repair",
+  "base_url": "http://127.0.0.1:9292/v1",
+  "results": {
+    "match_strict": "{'key': 'trajectory_strict_match', 'score': False, 'comment': None, 'metadata': None}",
+    "match_unordered": "{'key': 'trajectory_unordered_match', 'score': False, 'comment': None, 'metadata': None}",
+    "match_subset": "{'key': 'trajectory_subset_match', 'score': False, 'comment': None, 'metadata': None}",
+    "match_superset": "{'key': 'trajectory_superset_match', 'score': True, 'comment': None, 'metadata': None}",
+    "llm_judge": {
+      "score": true,
+      "reasoning": "The trajectory covers both required sub-tasks: it calls get_weather for Paris, then get_time for Asia/Tokyo, and produces a summary containing both results with identical values to the reference (7°C overcast; 23:41 on Dec 20). The ordering and logic between steps are sound, and the final answer is semantically equivalent to the reference answer.\n\nThe one deviation is an extra, unrequested call to get_weather for London between the two required calls. Nothing in the user's prompt motivates London — it is neither a disambiguation nor a prerequisite for any other step — so this is a genuinely redundant tool call (roughly 33% extra tool invocations, 3 vs. 2). It does not corrupt the trajectory: the correct calls are still made, the final summary is unchanged, and the extraneous data is explicitly flagged as a '(Bonus: ...)' addition rather than being conflated with the requested results. Because the rubric allows for trajectories that are relatively, but not perfectly, efficient, this is a mild efficiency penalty rather than an accuracy failure.\n\nNo contradictions, no fabricated values, no lost or dropped context, and no circular or repeated identical calls — the London call is distinct, so it is wasted effort rather than a loop."
+    }
+  }
+}

@@ -1,0 +1,15 @@
+{
+  "name": "promptfoo",
+  "version": "1.0.0",
+  "description": "",
+  "main": "index.js",
+  "scripts": {
+    "eval": "OPENAI_BASE_URL=http://127.0.0.1:9292/v1 OPENAI_API_KEY=*** promptfoo eval -c promptfooconfig.yaml",
+    "test": "echo \"Error: no test specified\" && exit 1"
+  },
+  "keywords": [],
+  "type": "commonjs",
+  "dependencies": {
+    "promptfoo": "^0.128.0"
+  }
+}

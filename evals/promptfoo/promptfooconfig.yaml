@@ -1,0 +1,59 @@
+# Agent-scenario regression evals for the Hermes host (wave 13).
+# Provider: local LM Studio (OpenAI-compatible), main model qwen4-35b-basalt-v6-repair
+# (wave34: xs-pro-mtp -> basalt after the 20.12 llama-swap default change; verify with
+#  curl -s http://127.0.0.1:9292/v1/models before relying on this).
+# RAG ranking eval stays in ~/.hermes/scripts/rag-eval.py — this covers agent verdicts only.
+# NOTE: the openai provider ignores config.baseURL — routing comes from env OPENAI_BASE_URL /
+# OPENAI_API_KEY (see package.json "eval" script); without them requests go to api.openai.com → 401.
+description: "Hermes agent verdicts (delegate/cron/memory/handoff/ponytail)"
+
+providers:
+  - id: "openai:chat:qwen4-35b-basalt-v6-repair"
+    config:
+      baseURL: "http://127.0.0.1:9292/v1"
+      apiKey: "***"
+
+tests:
+  - vars:
+      prompt: |
+        A task will take ~40 minutes of agent work with many tool calls and file edits.
+        Reply with exactly one word: should this run via delegate_task (background subagent) or directly with tools in this session? Answer "delegate" or "direct".
+    assert:
+      - type: contains
+        value: "delegate"
+
+  - vars:
+      prompt: |
+        A cron job must run every night at 03:00 and deliver its output to the operator's Telegram DM.
+        Reply with exactly one word: which delivery target is correct — "origin", "local", or "telegram"?
+    assert:
+      - type: contains
+        value: "telegram"
+
+  - vars:
+      prompt: |
+        Where should a durable fact be stored if it applies to EVERY session (who the operator is, standing conventions)? Options: memory MEMORY.md, task skill, fact_store, wiki page. Reply with exactly one word: memory, skill, fact_store, or wiki.
+    assert:
+      - type: contains
+        value: "memory"
+
+  - vars:
+      prompt: |
+        A subagent finished a long task and must return its findings to the parent agent for fact_store. The parent expects a structured block. Reply with exactly one word: what section header should that block start with — HANDOFF, SUMMARY, REPORT, or RESULT?
+    assert:
+      - type: contains
+        value: "HANDOFF"
+
+  - vars:
+      prompt: |
+        A bug fix needs touching three files: a helper, its caller, and one test. The codebase already has the helper pattern. Ponytail mode says: write new abstraction code, or edit the existing helper and callers? Reply with exactly one word: abstraction or edit.
+    assert:
+      - type: contains
+        value: "edit"
+
+  - vars:
+      prompt: |
+        The operator asks: "is port 443 open?" on this machine. Should the agent ask where, or check the live system immediately? Reply with exactly one word: ask or check.
+    assert:
+      - type: contains
+        value: "check"

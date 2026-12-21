@@ -241,6 +241,28 @@ MILESTONES = frozenset({
 })
 SETUP_SURFACES = frozenset({"cli", "desktop", "other"})
 TOKEN_TYPES = frozenset({"input", "output", "cache_read", "cache_write", "reasoning"})
+# ---- otel gen_ai semantic conventions (wave 21; re-applied wave 35 after a wave-34 merge dropped the block) ----
+# open-telemetry/semantic-conventions (Apache-2.0): gen_ai.* export-time aliases for our own
+# shared-metric names. The hermes names stay canonical in rows and packaging; these map onto them
+# so an OTLP consumer can read gen_ai-convention names without renaming stored data.
+GEN_AI_ATTR_ALIASES = {
+    "gen_ai.usage.input_tokens": (MODEL_TOKENS_METRIC, "input"),
+    "gen_ai.usage.output_tokens": (MODEL_TOKENS_METRIC, "output"),
+    "gen_ai.request.model": (MODEL_ROUTE_METRIC, "model"),
+    "gen_ai.response.model": (MODEL_TOKENS_METRIC, "model"),
+    "gen_ai.system": (MODEL_ROUTE_METRIC, "provider"),
+    "gen_ai.operation.name": (MODEL_ROUTE_METRIC, "route_class"),
+}
+
+
+def gen_ai_usage_aliases(amounts: dict[str, int]) -> dict[str, int]:
+    """The gen_ai.usage.* view of one model_token_fields amounts dict."""
+    return {
+        alias: amounts[token_type]
+        for alias, (metric, token_type) in GEN_AI_ATTR_ALIASES.items()
+        if metric == MODEL_TOKENS_METRIC and token_type in amounts
+    }
+# ---- end otel gen_ai semantic conventions ----
 TTFT_BUCKETS = frozenset({
     "lt_500ms", "500ms_to_1s", "1s_to_2s", "2s_to_5s", "5s_to_15s", "gte_15s", "not_streamed", "unknown",
 })

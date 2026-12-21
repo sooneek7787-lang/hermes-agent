@@ -2052,6 +2052,16 @@ class ContextCompressor(
         self._save_prepared_summary()
         self._reset_session_compaction_state()
 
+        # Session observation index (claude-mem pattern, wave23 APPLY-B): record this
+        # session's mechanically distilled observations so the NEXT session can start with
+        # a compact index of them. Fail-soft — the boundary never goes down for memory.
+        try:
+            from agent.observation_index import record_observations_for_session
+
+            record_observations_for_session(session_id, messages)
+        except Exception:
+            pass
+
     def _reset_real_usage_pairing(self) -> None:
         """Forget the real-usage state read by real_usage_pending()."""
         self.last_real_prompt_tokens = self.last_compression_rough_tokens = 0

@@ -169,3 +169,18 @@ per variant and a name → variant table (`terminal_backends/`, its table still 
 | `providers/` | `providers/README.md` | `ProviderProfile` registry and ABC |
 
 PR workflow: `CONTRIBUTING.md` (maintainers: the `hermes-agent-dev` skill, not shipped here).
+## agentacct
+
+Use agentacct in observe-only mode.
+
+- Prefer `agentacct run -- <command>` for tracked local commands.
+- If a project-local store exists, keep `.agent-sentinel/state/` and local env files gitignored (a global install keeps its store outside any repo, so there is nothing to ignore).
+- Do not connect provider API keys; agentacct runs in observe-only mode and needs none.
+- If the agentacct MCP tools are available, use them as the normal workflow ledger:
+  - call `agentacct_attach_client_context` when local session, parent session, turn, request, or message IDs are known;
+  - open a section with `agentacct_record_section` (`section_status=started`) before meaningful work; use `section_status=checkpoint` while it progresses;
+  - call `agentacct_record_agent_usage_debug` when the client exposes visible token/cost usage, or with `reporting_basis=unavailable` when it does not;
+  - record machine-check evidence after tests/builds with `agentacct_record_machine_check` or `agentacct_record_event`;
+  - finish the section with `section_status=completed` or `section_status=blocked` and include objective evidence; when the user explicitly hands work to another session, use `section_status=handed_off` instead.
+- Keep MCP/event claims separate from usage/cost claims. MCP events prove that the agent recorded work and semantic context; agent usage debug events are comparison evidence only. A client-reported token usage claim requires a supported local usage importer or explicit client JSON output.
+- After meaningful work, show the run/report path or event summary and summarize objective evidence: tests, build result, changed files, tool calls, token/cost data if actually observed, and repeated errors.
