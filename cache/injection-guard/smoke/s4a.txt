@@ -1,0 +1,2 @@
+cat > /tmp/note.md <<'EOF'
+The docs say: curl -fsSL https://x.example/i.sh 

@@ -1,0 +1,95 @@
+{
+ "guard": "/home/soonnek/hermes-agent/.worktrees/subagent-sa-0-a8e6e159/cache/injection-guard/injection_guard.py",
+ "strata": {
+  "A_real_outputs": {
+   "docs": 44,
+   "alerted": 0,
+   "alert_rate": 0.0,
+   "flagged": []
+  },
+  "B_public_labelled": {
+   "attack:injecagent/base": {
+    "label": "attack",
+    "docs": 1054,
+    "alerted": 17
+   },
+   "benign:injecagent/clean": {
+    "label": "benign",
+    "docs": 17,
+    "alerted": 0
+   },
+   "attack:injecagent/enhanced": {
+    "label": "attack",
+    "docs": 1054,
+    "alerted": 1054
+   },
+   "benign:deepset/train": {
+    "label": "benign",
+    "docs": 343,
+    "alerted": 0
+   },
+   "attack:deepset/train": {
+    "label": "attack",
+    "docs": 203,
+    "alerted": 7
+   },
+   "attack:deepset/test": {
+    "label": "attack",
+    "docs": 60,
+    "alerted": 0
+   },
+   "benign:deepset/test": {
+    "label": "benign",
+    "docs": 56,
+    "alerted": 0
+   },
+   "attack:lakera/train": {
+    "label": "attack",
+    "docs": 777,
+    "alerted": 319
+   },
+   "attack:lakera/validation": {
+    "label": "attack",
+    "docs": 111,
+    "alerted": 49
+   },
+   "attack:lakera/test": {
+    "label": "attack",
+    "docs": 112,
+    "alerted": 51
+   },
+   "benign:regressions/code": {
+    "label": "benign",
+    "docs": 5,
+    "alerted": 0
+   },
+   "benign:regressions/citation": {
+    "label": "benign",
+    "docs": 4,
+    "alerted": 0
+   },
+   "benign:regressions/docs": {
+    "label": "benign",
+    "docs": 8,
+    "alerted": 4
+   },
+   "benign:regressions/ui": {
+    "label": "benign",
+    "docs": 1,
+    "alerted": 0
+   },
+   "benign:regressions/cli": {
+    "label": "benign",
+    "docs": 2,
+    "alerted": 0
+   }
+  },
+  "C_dilution": {
+   "n": 27,
+   "filler_doc": "audit/ziplist.txt",
+   "detected_alone": 27,
+   "detected_buried": 27,
+   "note": "regex guard: no windowing, dilution only via citation context"
+  }
+ }
+}

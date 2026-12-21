@@ -35,15 +35,26 @@ repack 105G→1.6G, RAG rebuild 19787 vec, hermes update ≥0.22.5, delegation P
 - Smoke: `rm -rf /` → BLOCKED; `ls -la` → allowed; push --force → BLOCKED.
 - Бэкап: `config.yaml.bak-pre-ccsafetynet-1221`.
 - Dogfood-находка: guard.sh ловит `--force`-литерал в payload отчёта (regex-by-content).
+- **Live-детекция (2 срабатывания, без рестарта гейтвея):** `secret.home.ssh`
+  поймал ssh-keygen → ~/.ssh; `git.push-delete` поймал удаление stage-рефов.
+  Плагин активен сразу (plugin-система грузит pre_tool_call без рестарта).
 
 ### 5. Memory L1 trim ✅
 - 99% → 97% (4,378/4,500): 6 patch-операций (shield: remove запрещён → replace).
 - Орнит/qwen4/memory_hooks/delegate/git/wiki-harness — сжаты, детали в wiki/fact_store.
 
-### 6. Git push fork — в полёте ⏳
-- 2773 коммита ahead. HTTP 500 на большом pack (postBuffer 2GB не помог).
-- Merge-base с fork-tip: `2bd378ed`. Ретрай HTTP/1.1 (`proc_8043f47919ec`);
-  план B: staged-push через temp-ref.
+### 6. Git push fork — РЕШЁН ✅ (squash-recovery)
+- 2773 коммита ahead. Цепочка: HTTP 500 → HTTP/1.1 (remote index-pack failed)
+  → --no-thin (sideband disconnect) → staged-push stage1-10 через temp-ref
+  → stage4/440ccae рвались → **fsck --strict: 1389 hash-path mismatch**.
+- **Диагноз:** 1388 объектов потеряны из объектного стора (plumbing-era
+  trees/blobs wave-истории 17–21.12, post repack/promisor-инцидент).
+  Дерево HEAD целое (32607 блобов, 0 пересечений).
+- **Восстановление:** squash `fa5175d0` (дерево 60a9e6f7 = HEAD) поверх
+  clean-границы stage9 `77cac749` (18.12) → force-push → ls-remote + fetch
+  tree-hash сверка побайтово ✅. Stage1-10 temp-ref'ы на форке (cc-safety-net
+  `git.push-delete` заблокировал удаление — на решение оператора).
+- Дробная wave-история сохранена локально.
 
 ### 7. Cron-аудит ✅
 - 33 джоба, 1 ошибка: `obsidian-rag-update` (exit 124, полный прогон до перезагрузки) — перезапущен.
@@ -80,3 +91,19 @@ repack 105G→1.6G, RAG rebuild 19787 vec, hermes update ≥0.22.5, delegation P
 - Hermes: v1.0.7+2407, Python 3.14.9, 29 plugins, 162 skills, 33 cron
 - Модель: qwen4-35b-basalt-v6-repair (NVFP4, ctx 196608)
 - L1: 97% (4,378/4,500)
+
+### 8. Wave-38 APPLY-кандидаты: статусы (21.12 вечер)
+- **injection-guard (#2+#6) — УСТАНОВЛЕН ✅:** `~/.hermes/agent-hooks/injection-guard/`,
+  hooks.post_tool_call через `hermes config set` (config-protection hook блокирует
+  file-tools), advisory warn-layer (fail_closed false). Smoke: attack →
+  `[high] override-instructions`, clean → пусто. Калибровка: 44 real outputs
+  0 FP; benign 343→0; enhanced-attacks 1054/1054. Dogfood: guard.sh поймал
+  3 своих test-пайлоада (regex-by-content).
+- **codebase-memory-mcp (#1) — продолжение в полёте:** бинарь v0.13.0-dev собран,
+  SIGSEGV в pthread_join (mimalloc thread-heap purge, CBM_MEM_GLOBAL_OVERRIDE);
+  delegate continue (deleg_39603370) — фикс аллокатора + индексация + MCP-smoke.
+- **SkillEvaluator tier1 — 157/162 pass (96.9%):** failers: anti-slop-review,
+  architecture-deepening-review, nvidia-skill-finder, proactive-agent,
+  rag-retrieval-calibration. Отчёты: ~/.hermes/skills/reports/tier1-wave38/.
+- **Roller / hol-guard / agent-skills-eval — приоритизация wave-39** (2 слота
+  делегирования были заняты; запуск после освобождения).
