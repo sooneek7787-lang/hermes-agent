@@ -1,0 +1,104 @@
+{
+ "telegram": {
+  "n_tools": 38,
+  "tool_tokens": 20952,
+  "prompt_tokens": {
+   "stable": 2548,
+   "context": 0,
+   "volatile": 9977
+  },
+  "top10_tools": [
+   [
+    "fact_store",
+    1719
+   ],
+   [
+    "delegate_task",
+    1677
+   ],
+   [
+    "tool_search",
+    1332
+   ],
+   [
+    "lcm_grep",
+    1261
+   ],
+   [
+    "lcm_compile_evidence",
+    1059
+   ],
+   [
+    "lcm_retrieve",
+    986
+   ],
+   [
+    "skill_manage",
+    911
+   ],
+   [
+    "browser_cdp",
+    877
+   ],
+   [
+    "browser_exec",
+    817
+   ],
+   [
+    "lcm_recall",
+    764
+   ]
+  ]
+ },
+ "cli": {
+  "n_tools": 51,
+  "tool_tokens": 27312,
+  "prompt_tokens": {
+   "stable": 2443,
+   "context": 0,
+   "volatile": 9995
+  },
+  "top10_tools": [
+   [
+    "fact_store",
+    1719
+   ],
+   [
+    "delegate_task",
+    1677
+   ],
+   [
+    "tool_search",
+    1379
+   ],
+   [
+    "kanban_create",
+    1357
+   ],
+   [
+    "lcm_grep",
+    1261
+   ],
+   [
+    "lcm_compile_evidence",
+    1059
+   ],
+   [
+    "lcm_retrieve",
+    986
+   ],
+   [
+    "kanban_complete",
+    936
+   ],
+   [
+    "skill_manage",
+    911
+   ],
+   [
+    "browser_cdp",
+    877
+   ]
+  ]
+ }
+}
