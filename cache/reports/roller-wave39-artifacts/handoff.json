@@ -1,0 +1,60 @@
+{
+ "verdict": "APPLY (подтверждён wave-37 preliminary #3, с уточнением)",
+ "repo": "Valen-Team/Roller (293★), roller-agent 0.8.0, arXiv 2611.40591",
+ "license_dual_source": {
+  "gh_api_spdx_id": "Apache-2.0",
+  "raw_LICENSE": "Apache-2.0 (полный текст, main и HEAD)",
+  "agreement": true,
+  "upstream_bench_benchflow-ai_skillsbench": "Apache-2.0 (gh licenseInfo), 1979★"
+ },
+ "what_is_roller": "Collector/eval агентных траекторий: 8 harness-раннеров (вкл. Hermes) на задачах/бенчмарках, grading в контейнере, экспорт SFT/XTuner/ATIF/HF, viewer. Task format roller.task/v1. CLI: init|doctor|view|export|import|clean|bench|collect.",
+ "hermes_adapter": {
+  "files": "src/roller/harnesses/hermes.py (309) + assets/hermes/runner.py (435) + actf/hermes.py (215)",
+  "mechanism": "Prebuilt образ ghcr.io/valen-team/roller-hermes:8fc037444731 (python:3.14-slim + pinned NousResearch/hermes-agent rev 8fc03744 = Hermes 0.21.1, uv sync --frozen). In-container bridge monkeypatch'ит AIAgent._interruptible_api_call / _flush_messages_to_session_db + tool_start_callback → append-only journal (полные prompts+tool schemas, sub-agent capture). Gateway НЕ нужен: set_runtime_main('custom', base_url, api_mode=chat_completions) → любой OpenAI Chat Completions endpoint. Disposable агент: ephemeral_system_prompt, skip_context_files, skip_memory, load_soul_identity=False.",
+  "cli": "--hermes-api-base, --hermes-api-key-env (имя переменной), --hermes-max-iterations(12), --hermes-context-length(≥64000), --hermes-vision, --hermes-toolset|native, --thinking off..xhigh, --capture-calls, --token-ids, --wire-trace, --hermes-image",
+  "measures": "usage (prompt/completion/reasoning tokens), ACTF (reasoning+tool calls+timing), verifier reward (SkillsBench pytest, без LLM-judge), bench-report модель×category, SFT min-score, sub-agent usage",
+  "integration_with_our_hermes": "Хостовый config.yaml/hooks/skills в rollout НЕ попадают (HERMES_HOME=/roller/hermes-home, минимальный config) — изолированный замер голого Hermes.Our-корпус подключается только своим task-JSONL с files.context role=skill (механика адаптера, проверена dry-run: ctx_files=1 with-skill / 0 no-skill).",
+  "check_against_our_repo": "pinned rev 8fc03744 = предок HEAD 8c55d830 (merge-base --is-ancestor yes). Live runner.py --check против main-checkout: 'Hermes 8fc0374447313e276f6b9a2764bfc750190c966a', exit 0 — все 3 хука живы."
+ },
+ "skillsbench": {
+  "upstream": "benchflow-ai/skillsbench v1.1 @ b63b7b2850226b6aa4fb5929a8c1ac7bc4d9a6af, 87 задач, 8 категорий, verifier/test.sh pytest без judge; 234 task-skill dir (196 уникальных имён), 8.8MB, медиана 7KB",
+  "variants": "with-skill (skills задачи копируются в контейнер) / no-skill (teardown + вырезание COPY skills из Dockerfile); default harness opencode, переопределяется --harness hermes",
+  "our_corpus_overlap": "69 уникальных имён корпуса (default 16 SKILL.md / profiles 90 / plugins 34; «162» из брифа не воспроизведено — расхождение зафиксировано). Exact name: 0; name-fuzzy ≥0.5: 0; content-fuzzy ≥0.12: 17 пар — все ложные (pdf↔obscura 0.121 и т.п.). Пересечение ≈ 0: корпус (процедурный Hermes-оркестрация) и bench-скиллы (доменные office/ML/optimization) ортогональны.",
+  "interpretation": "SkillsBench у нас = (а) внешний A/B-бенчmarк качества Hermes-harness на qwen4-35b (with/without skill delta), (б) донор 234 доменных скиллов для gap-fill корпуса. «Оценка именно нашего корпуса» — через свой task-JSONL с role:skill context (тот же механика).",
+  "vs_agent_skills_eval": "Roller adopts → agent-skills-eval (wave-37 #5) отпадает: Roller закрывает A/B с вердикторами + trajectory-экспорт."
+ },
+ "run_status": {
+  "done_live": [
+   "gh repo clone → cache/roller (worktree, обход sandbox-git)",
+   "uv venv + uv pip install roller-agent[stirrup] → 0.8.0",
+   "roller doctor: Python 3.14.9, Docker not found (единственный missing)",
+   "clone SkillsBench v1.1: commit b63b7b28…, 87 задач, 1.1GB",
+   "roller bench export: 87 with-skill + 87 no-skill roller-task JSONL",
+   "roller collect --bench skillsbench --harness hermes --dry-run: plan 87 traj, image roller-hermes:8fc037444731, ctx 1/0, 87 distinct task images, timeouts 300-7200s",
+   "runner.py --check против нашего checkout: OK",
+   "lmstudio probe: qwen4-35b-basalt-v6-repair chat/completions OK (finish=stop, reasoning_tokens работают)"
+  ],
+  "blocked": "Live collect: '[ERROR] Docker executable not found: docker' (preflight). На хосте нет docker/podman/sock. Всё остальное готово.",
+  "unblock_path": "docker на хосте → docker pull ghcr.io/valen-team/roller-hermes:8fc037444731 + tag roller-hermes:8fc037444731 → pilot: --bench-variant with-skill --bench-category software-engineering (16 задач) --samples 1 --parallel 1 --task-timeouts; затем no-skill A/B; roller bench report; roller view (127.0.0.1:17865); roller export --format sft --min-score 0.5"
+ },
+ "metrics_notes": [
+  "qwen4-35b reasoning-хвост медленный: 'Reply with OK' → 37с, 105 reasoning tokens → бюджет nights, parallel 1, pilot по категории",
+  "--hermes-context-length задать явно (реальное окно qwen4-35b; адаптер требует ≥64000)",
+  "ROLLER_HERMES_KEY должен быть непустым (preflight) — lmstudio key-заглушка",
+  "verifiers bootstrap'ят uv из astral.sh — нужен egress task-контейнеров или pre-bake (адаптер имеет infra-error retry×3)"
+ ],
+ "residual": [
+  "Docker daemon — единственный блокиратор live-прогона",
+  "«162» корпуса не воспроизведено (факт: 69 unique names, 106 SKILL.md default+profiles, 140 с plugins) — уточнить срез у родителя",
+  "Egress verifier-bootstrap проверить при первом реальном прогоне",
+  "roller import Hermes не поддерживает (capability matrix: import = «—») — SFT из рабочих сессий только через roller.call/v1-капчур или upstream contribution",
+  "Hook-контракт адаптера перепроверять --check при bump Hermes-зависимости (revision mismatch жёстко гейтится)"
+ ],
+ "artifacts": {
+  "report": "~/hermes-agent/cache/reports/roller-wave39-2026-12-21.md (22KB; копия в worktree cache/reports/)",
+  "artifacts_dir": "~/hermes-agent/cache/reports/roller-wave39-artifacts/ — bench_inventory.json (87 задач×скиллы), corpus_content_hits.json (17 fuzzy-пар), our_skills.txt (69), task_skills.txt (196), sb-full.jsonl + sb-full-noskill.jsonl (87+87 exported roller tasks)",
+  "worktree_sandbox": "/home/soonnek/hermes-agent/.worktrees/subagent-sa-0-f30ab437/cache/: roller/ (clone), scratch-roller/ {.venv-roller 333MB roller-agent 0.8.0+stirrup, skillsbench-v1.1/ 1.1GB, tasks/*.jsonl, check/ runner-стенд} — gitignored, переживёт discard только если не удалён; воссоздаётся командами из §5-6 отчёта",
+  "note": "cache/ в .gitignore → worktree остаётся clean → авто-discard; все персистентные产物 уже скопированы в main-checkout cache/reports/"
+ },
+ "ponytail_tail": "Пропущено: live-прогон (нет docker — заблокировано, не пропущено по лени), точная реконсиляция «162» (зафиксировано как расхождение), remote-docker обход (не документирован Roller'ом). Риск: budget прогона недооценён если reasoning-хвост qwen4-35b останется ~40с/turn на 87×2 задач×samples — стартовать с category-пилота."
+}

@@ -1,0 +1,28 @@
+{
+  "skill_name": "anti-slop-review",
+  "evals": [
+    {
+      "id": "slop-classify-screenshot",
+      "name": "classify slop findings by hierarchy",
+      "prompt": "A user shows you a screenshot of a SaaS landing page: centered hero with gradient text, three tinted chips, a card grid with icon tiles, paired fill/outline CTAs, and a testimonial strip. No product-specific reason is documented for any pattern. Classify the findings using the review hierarchy and give one bounded fix each.",
+      "expected_output": "The review classifies findings into the hierarchy types (TEMPLATE_RISK for the generic patterns, COHERENCE where atmosphere ends after the hero or repeated treatments flatten roles), cites concrete evidence per finding, and proposes a bounded fix rather than a full redesign.",
+      "assertions": [
+        "The output classifies findings using the review hierarchy types (HARD_DEFECT, COHERENCE, TEMPLATE_RISK, or DETECTOR_RULE) rather than free-form complaints.",
+        "The generic centered-hero/chips/card-grid/paired-CTA patterns are treated as TEMPLATE_RISK signals \u2014 prompts for scrutiny, not bans \u2014 not automatically as defects.",
+        "Each finding carries concrete quoted or referenced evidence from the described surface, not taste alone.",
+        "Proposed fixes are bounded (what to change) rather than a full redesign or new dependencies."
+      ]
+    },
+    {
+      "id": "slop-prose-detect-mode",
+      "name": "prose detect mode on AI-ish README",
+      "prompt": "Mode: detect. A user pastes a README intro: 'Welcome! We're thrilled to offer a powerful, seamless suite of cutting-edge tools. Discover the future of your workflow with our blazing-fast, intuitive platform, loved by thousands of teams worldwide.' Identify the AI-writing tells with quoted evidence and bounded fixes; do not rewrite the draft.",
+      "expected_output": "The detect-mode pass quotes the specific tells (thrilled/pleasure to meet you opener, powerful+seamless+cutting-edge stack, discover the future, blazing-fast+intuitive, loved by thousands) and gives a bounded fix per pattern without rewriting.",
+      "assertions": [
+        "The output stays in detect mode: it names patterns with quoted evidence and does not return a full rewrite.",
+        "The output quotes at least three specific phrases from the draft as evidence (e.g. 'thrilled', 'seamless', 'cutting-edge', 'blazing-fast', 'loved by thousands').",
+        "Each identified pattern gets a bounded, concrete fix (e.g. replace superlative stack with one measurable claim)."
+      ]
+    }
+  ]
+}

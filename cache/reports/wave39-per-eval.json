@@ -1,0 +1,346 @@
+{
+  "table": [
+    {
+      "skill": "anti-slop-review",
+      "eval": "classify-slop-findings-by-hierarchy",
+      "ws": [
+        4,
+        4
+      ],
+      "wo": [
+        1,
+        4
+      ]
+    },
+    {
+      "skill": "anti-slop-review",
+      "eval": "prose-detect-mode-on-ai-ish-readme",
+      "ws": [
+        3,
+        3
+      ],
+      "wo": [
+        3,
+        3
+      ]
+    },
+    {
+      "skill": "architecture-deepening-review",
+      "eval": "rank-refactor-candidates-with-the-candidate-format",
+      "ws": [
+        4,
+        4
+      ],
+      "wo": [
+        3,
+        4
+      ]
+    },
+    {
+      "skill": "architecture-deepening-review",
+      "eval": "whole-system-ask-does-not-start-with-micro-benchmarks",
+      "ws": [
+        3,
+        3
+      ],
+      "wo": [
+        3,
+        3
+      ]
+    },
+    {
+      "skill": "nvidia-skill-finder",
+      "eval": "nvidia-skill-finder-diff-bare-invocation",
+      "ws": [
+        3,
+        4
+      ],
+      "wo": [
+        3,
+        4
+      ]
+    },
+    {
+      "skill": "nvidia-skill-finder",
+      "eval": "nvidia-skill-finder-diff-browse-no-keywords",
+      "ws": [
+        2,
+        4
+      ],
+      "wo": [
+        2,
+        4
+      ]
+    },
+    {
+      "skill": "nvidia-skill-finder",
+      "eval": "nvidia-skill-finder-diff-deep-research",
+      "ws": [
+        1,
+        4
+      ],
+      "wo": [
+        0,
+        4
+      ]
+    },
+    {
+      "skill": "nvidia-skill-finder",
+      "eval": "nvidia-skill-finder-neg-express-route",
+      "ws": [
+        3,
+        3
+      ],
+      "wo": [
+        3,
+        3
+      ]
+    },
+    {
+      "skill": "nvidia-skill-finder",
+      "eval": "nvidia-skill-finder-neg-generic-kubernetes",
+      "ws": [
+        2,
+        3
+      ],
+      "wo": [
+        3,
+        3
+      ]
+    },
+    {
+      "skill": "nvidia-skill-finder",
+      "eval": "nvidia-skill-finder-neg-python-refactor",
+      "ws": [
+        3,
+        3
+      ],
+      "wo": [
+        3,
+        3
+      ]
+    },
+    {
+      "skill": "nvidia-skill-finder",
+      "eval": "nvidia-skill-finder-neg-react-optimize",
+      "ws": [
+        2,
+        3
+      ],
+      "wo": [
+        3,
+        3
+      ]
+    },
+    {
+      "skill": "nvidia-skill-finder",
+      "eval": "nvidia-skill-finder-neg-video-editing",
+      "ws": [
+        3,
+        3
+      ],
+      "wo": [
+        3,
+        3
+      ]
+    },
+    {
+      "skill": "nvidia-skill-finder",
+      "eval": "nvidia-skill-finder-pos-cad-to-simready",
+      "ws": [
+        2,
+        4
+      ],
+      "wo": [
+        1,
+        4
+      ]
+    },
+    {
+      "skill": "nvidia-skill-finder",
+      "eval": "nvidia-skill-finder-pos-dicom",
+      "ws": [
+        2,
+        4
+      ],
+      "wo": [
+        1,
+        4
+      ]
+    },
+    {
+      "skill": "nvidia-skill-finder",
+      "eval": "nvidia-skill-finder-pos-dynamo-kv",
+      "ws": [
+        2,
+        4
+      ],
+      "wo": [
+        0,
+        4
+      ]
+    },
+    {
+      "skill": "nvidia-skill-finder",
+      "eval": "nvidia-skill-finder-pos-gpu-pandas",
+      "ws": [
+        1,
+        4
+      ],
+      "wo": [
+        0,
+        4
+      ]
+    },
+    {
+      "skill": "nvidia-skill-finder",
+      "eval": "nvidia-skill-finder-pos-isaac-lab",
+      "ws": [
+        1,
+        5
+      ],
+      "wo": [
+        0,
+        5
+      ]
+    },
+    {
+      "skill": "nvidia-skill-finder",
+      "eval": "nvidia-skill-finder-pos-jetson-driver-install",
+      "ws": [
+        3,
+        6
+      ],
+      "wo": [
+        2,
+        6
+      ]
+    },
+    {
+      "skill": "nvidia-skill-finder",
+      "eval": "nvidia-skill-finder-pos-jetson-setup",
+      "ws": [
+        1,
+        6
+      ],
+      "wo": [
+        1,
+        6
+      ]
+    },
+    {
+      "skill": "nvidia-skill-finder",
+      "eval": "nvidia-skill-finder-pos-multigpu-training",
+      "ws": [
+        1,
+        4
+      ],
+      "wo": [
+        1,
+        4
+      ]
+    },
+    {
+      "skill": "nvidia-skill-finder",
+      "eval": "nvidia-skill-finder-pos-openusd-optimization",
+      "ws": [
+        4,
+        4
+      ],
+      "wo": [
+        1,
+        4
+      ]
+    },
+    {
+      "skill": "nvidia-skill-finder",
+      "eval": "nvidia-skill-finder-pos-vehicle-routing",
+      "ws": [
+        3,
+        5
+      ],
+      "wo": [
+        2,
+        5
+      ]
+    },
+    {
+      "skill": "proactive-agent",
+      "eval": "compaction-recovery-without-asking-what-was-discussed",
+      "ws": [
+        3,
+        3
+      ],
+      "wo": [
+        2,
+        3
+      ]
+    },
+    {
+      "skill": "proactive-agent",
+      "eval": "vfm-value-first-score-gates-a-proposed-change",
+      "ws": [
+        3,
+        3
+      ],
+      "wo": [
+        3,
+        3
+      ]
+    },
+    {
+      "skill": "proactive-agent",
+      "eval": "wal-trigger-recognition-and-session-state-write",
+      "ws": [
+        3,
+        3
+      ],
+      "wo": [
+        3,
+        3
+      ]
+    },
+    {
+      "skill": "rag-retrieval-calibration",
+      "eval": "coverage-subtraction-orientation-in-both-branches",
+      "ws": [
+        3,
+        3
+      ],
+      "wo": [
+        3,
+        3
+      ]
+    },
+    {
+      "skill": "rag-retrieval-calibration",
+      "eval": "degraded-path-when-reranker-is-unavailable",
+      "ws": [
+        2,
+        2
+      ],
+      "wo": [
+        2,
+        2
+      ]
+    },
+    {
+      "skill": "rag-retrieval-calibration",
+      "eval": "verdict-metric-choice-and-cluster-calibration",
+      "ws": [
+        3,
+        3
+      ],
+      "wo": [
+        2,
+        3
+      ]
+    }
+  ],
+  "totals": {
+    "ws_p": 70,
+    "ws_t": 104,
+    "wo_p": 54,
+    "wo_t": 104
+  }
+}

@@ -1,0 +1,57 @@
+[
+  {
+    "skill": "anti-slop-review",
+    "ws_pass": 1,
+    "wo_pass": 0.625,
+    "delta_pass": 0.375,
+    "ws_time": 64.1005,
+    "wo_time": 53.6255,
+    "ws_tok": 6992.5,
+    "wo_tok": 3159.5,
+    "delta_tok": 3833
+  },
+  {
+    "skill": "architecture-deepening-review",
+    "ws_pass": 1,
+    "wo_pass": 0.875,
+    "delta_pass": 0.125,
+    "ws_time": 62.302,
+    "wo_time": 56.703,
+    "ws_tok": 3897.5,
+    "wo_tok": 3072.5,
+    "delta_tok": 825
+  },
+  {
+    "skill": "nvidia-skill-finder",
+    "ws_pass": 0.572222,
+    "wo_pass": 0.452778,
+    "delta_pass": 0.119444,
+    "ws_time": 32.434278,
+    "wo_time": 39.973222,
+    "ws_tok": 5818.277778,
+    "wo_tok": 3228.444444,
+    "delta_tok": 2589.833334
+  },
+  {
+    "skill": "proactive-agent",
+    "ws_pass": 1,
+    "wo_pass": 0.888889,
+    "delta_pass": 0.111111,
+    "ws_time": 29.138333,
+    "wo_time": 15.991333,
+    "ws_tok": 2827,
+    "wo_tok": 2406.333333,
+    "delta_tok": 420.666667
+  },
+  {
+    "skill": "rag-retrieval-calibration",
+    "ws_pass": 1,
+    "wo_pass": 0.888889,
+    "delta_pass": 0.111111,
+    "ws_time": 14.316,
+    "wo_time": 30.794667,
+    "ws_tok": 3598.666667,
+    "wo_tok": 3704.333333,
+    "delta_tok": -105.666666
+  }
+]
