@@ -737,9 +737,45 @@ def _dispatch_authorized_once(
             bound_form_asker(getattr(agent, "clarify_callback", None)), session_worktrees.recording_nested_calls(agent), \
             enforcing(approved):
         try:
-            return _run_with_activity_heartbeat(agent, ref.name, lambda: execute(ref.args))
+            return _execute_tool_call_cached(agent, ref, execute, facts)
         finally:
             state.facts = facts()
+
+
+def _execute_tool_call_cached(agent, ref: "_ToolCallRef", execute, facts) -> Any:
+    """Exact-key result cache around the one real dispatch (wave 27 backend).
+
+    Consulted before executing, populated after a successful run — wave 26 measured
+    100 exact cross-turn duplicate calls out of 373 with byte-identical results, so an
+    exact ``(tool_name, args)`` key is staleness-safe. Hits skip the activity-heartbeat
+    thread entirely; the stored connector ``data_use`` is replayed into the sink so
+    ``state.data_use`` does not degrade on a hit. Failures are never cached — a transient
+    error must be retried, not replayed. Staleness backstops (TTL tiers + LRU bound) live
+    in :mod:`agent.tool_result_cache`.
+
+    ``facts`` is either a callable returning :class:`DispatchFacts` (live executor path)
+    or a mutable ``set`` (legacy test sink).
+    """
+    from agent.tool_result_cache import get_tool_result_cache
+
+    def _current_data_use() -> frozenset[str]:
+        if callable(facts):
+            return facts().data_use
+        return frozenset(facts)
+
+    cache = get_tool_result_cache(agent)
+    if cache is None:
+        return _run_with_activity_heartbeat(agent, ref.name, lambda: execute(ref.args))
+    entry = cache.get(ref.name, ref.args)
+    if entry is not None:
+        if not callable(facts):
+            facts.update(entry.data_use)
+        return entry.result
+    result = _run_with_activity_heartbeat(agent, ref.name, lambda: execute(ref.args))
+    is_error, _suffix = _detect_tool_failure(ref.name, result)
+    if not is_error:
+        cache.store(ref.name, ref.args, result, data_use=_current_data_use())
+    return result
 
 
 @turn_tool_tally.track_attempt
