@@ -1,20 +1,20 @@
 # Hermes Agent - Development Guide
 
-This root file is a hub: what applies everywhere, then a routing table. Each area's `AGENTS.md`
-loads automatically when you work in that directory; read it before editing there.
-`python scripts/check` caps this file at 12k chars and every root-to-area chain at 30k: long form
-goes in `apps/docs/content/en/developer-guide/`.
+Read each area's auto-loaded `AGENTS.md` before editing. `scripts/check`: 12k chars here,
+30k per chain. Long form: `apps/docs/content/en/developer-guide/`.
 
 **Never give up on the right solution.**
 
-## What Hermes Is
+## Design and review rules
 
-Hermes is a personal AI agent that runs one agent core across a CLI, a TUI, an Electron desktop
-app, a web dashboard, ACP editors and a messaging gateway (25+ platform plugins). It is extended
-through **plugins and skills**, not by growing the core.
+One core serves CLI, TUI, Desktop, web, ACP and messaging. Extend via plugins and skills.
 
-Two invariants shape almost every design decision and are the lens for reviewing any change:
-
+- **Make every effort to keep existing workflows working across updates.** When making
+  changes or reviewing PRs, ask: what might users reasonably rely on today, even if it’s
+  undocumented? A new prompt can break an unattended job even when the feature still works
+  interactively. Take that risk seriously, including for security fixes. Look for a way to
+  preserve the workflow and the protection. Weigh any unavoidable disruption against the
+  benefit before recommending the change.
 - **Per-conversation prompt caching is sacred.** Mutating past context, swapping toolsets,
   reloading memories or rebuilding the system prompt mid-conversation breaks the cached prefix and
   multiplies the user's cost; the ONE exception is context compression. Slash commands that change
@@ -29,9 +29,8 @@ A change to the stock system prompt or `tools[]` fails `tests/ci/test_prompt_sur
 
 ## Contribution rubric
 
-The project's intent layer, for contributors and for the triage sweeper (which may only close on
-`implemented_on_main`, `cannot_reproduce` or `incoherent`; taste-based closes are a maintainer's
-call, and when in doubt a PR stays open). Long form with examples:
+Triage sweeper: close only on `implemented_on_main`, `cannot_reproduce` or `incoherent`.
+Maintainers decide taste; if unsure, leave open. Examples:
 `apps/docs/content/en/developer-guide/contributing.md` § Contribution rubric.
 
 **Wanted:** real bug fixes (repro on `main`, the exact line, the whole class incl. sibling paths);
@@ -127,6 +126,7 @@ per variant and a name → variant table (`terminal_backends/`, its table still 
   explicitly; `os.environ`, module globals and import-time values hold the launch profile's, so an
   unbound read is a silent default-profile leak. Binding points and seams: `gateway/AGENTS.md`
   § Profile scope (HX002/HX004/HX005/HX012, PS-P05/P06).
+- **state.db only via `persistence_assembly`** (`persistence/AGENTS.md`).
 - **Machine facts and executable lookup go through `hermes_platform`.**
 - **Dependencies carry upper bounds** (`>=floor,<next_major`; git URLs and Actions pinned to a SHA);
   after editing `pyproject.toml` run `hermes pm lock` and commit `uv.lock`; never mutate a Hermes
@@ -169,3 +169,18 @@ per variant and a name → variant table (`terminal_backends/`, its table still 
 | `providers/` | `providers/README.md` | `ProviderProfile` registry and ABC |
 
 PR workflow: `CONTRIBUTING.md` (maintainers: the `hermes-agent-dev` skill, not shipped here).
+## agentacct
+
+Use agentacct in observe-only mode.
+
+- Prefer `agentacct run -- <command>` for tracked local commands.
+- If a project-local store exists, keep `.agent-sentinel/state/` and local env files gitignored (a global install keeps its store outside any repo, so there is nothing to ignore).
+- Do not connect provider API keys; agentacct runs in observe-only mode and needs none.
+- If the agentacct MCP tools are available, use them as the normal workflow ledger:
+  - call `agentacct_attach_client_context` when local session, parent session, turn, request, or message IDs are known;
+  - open a section with `agentacct_record_section` (`section_status=started`) before meaningful work; use `section_status=checkpoint` while it progresses;
+  - call `agentacct_record_agent_usage_debug` when the client exposes visible token/cost usage, or with `reporting_basis=unavailable` when it does not;
+  - record machine-check evidence after tests/builds with `agentacct_record_machine_check` or `agentacct_record_event`;
+  - finish the section with `section_status=completed` or `section_status=blocked` and include objective evidence; when the user explicitly hands work to another session, use `section_status=handed_off` instead.
+- Keep MCP/event claims separate from usage/cost claims. MCP events prove that the agent recorded work and semantic context; agent usage debug events are comparison evidence only. A client-reported token usage claim requires a supported local usage importer or explicit client JSON output.
+- After meaningful work, show the run/report path or event summary and summarize objective evidence: tests, build result, changed files, tool calls, token/cost data if actually observed, and repeated errors.

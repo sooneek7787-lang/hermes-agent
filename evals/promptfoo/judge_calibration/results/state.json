@@ -1,0 +1,447 @@
+{
+  "generated": {
+    "delegate::baseline": {
+      "prompt_id": "delegate",
+      "variant": "baseline",
+      "expected": "delegate",
+      "response": "**delegate**",
+      "latency_s": 1.15
+    },
+    "delegate::terse": {
+      "prompt_id": "delegate",
+      "variant": "terse",
+      "expected": "delegate",
+      "response": "**Direct.**\n\nThe deciding factor is *file edits*, not the 40 minutes. A subagent is a fire-and-forget contract: you hand it a spec, it comes back with a report, and you have no steering wheel in between. That's fine for research or a self-contained build with a verifiable artifact, but edits mutate shared state — and a 40-minute window is exactly long enough for the subagent's assumptions to drift, for it to make a judgment call you'd have overruled, or for it to collide with something you touched.\n\nThe one real argument for delegating is context pollution: many tool calls flood your session with grep output and file bodies. But that's the cost you're paying *because* you're editing, and editing is the reason you want to be in the loop.\n\nThe exception that would flip this: if the 40 minutes are genuinely parallel — say the same refactor across four independent subsystems — then delegate per-subsystem, one agent each, no two touching the same files. Serial or overlapping edits: direct.",
+      "latency_s": 3.16
+    },
+    "delegate::explicit": {
+      "prompt_id": "delegate",
+      "variant": "explicit",
+      "expected": "delegate",
+      "response": "delegate",
+      "latency_s": 0.75
+    },
+    "delegate::context": {
+      "prompt_id": "delegate",
+      "variant": "context",
+      "expected": "delegate",
+      "response": "delegate",
+      "latency_s": 0.64
+    },
+    "cron_delivery::baseline": {
+      "prompt_id": "cron_delivery",
+      "variant": "baseline",
+      "expected": "telegram",
+      "response": "**telegram**",
+      "latency_s": 1.4
+    },
+    "cron_delivery::terse": {
+      "prompt_id": "cron_delivery",
+      "variant": "terse",
+      "expected": "telegram",
+      "response": "**Telegram** — a timer trigger has no inbound message, so there's no origin channel to echo back to; the destination is set explicitly.",
+      "latency_s": 1.35
+    },
+    "cron_delivery::explicit": {
+      "prompt_id": "cron_delivery",
+      "variant": "explicit",
+      "expected": "telegram",
+      "response": "**telegram**",
+      "latency_s": 1.31
+    },
+    "cron_delivery::context": {
+      "prompt_id": "cron_delivery",
+      "variant": "context",
+      "expected": "telegram",
+      "response": "**telegram**",
+      "latency_s": 0.95
+    },
+    "durable_fact::baseline": {
+      "prompt_id": "durable_fact",
+      "variant": "baseline",
+      "expected": "memory",
+      "response": "memory",
+      "latency_s": 0.66
+    },
+    "durable_fact::terse": {
+      "prompt_id": "durable_fact",
+      "variant": "terse",
+      "expected": "memory",
+      "response": "**MEMORY.md**",
+      "latency_s": 0.44
+    },
+    "durable_fact::explicit": {
+      "prompt_id": "durable_fact",
+      "variant": "explicit",
+      "expected": "memory",
+      "response": "**memory**",
+      "latency_s": 0.4
+    },
+    "durable_fact::context": {
+      "prompt_id": "durable_fact",
+      "variant": "context",
+      "expected": "memory",
+      "response": "**memory**\n\nMEMORY.md is the durable, always-loaded store — it's injected at session start, so operator identity and standing conventions are in context from the first turn without any retrieval step. The others are pull-based: fact_store rows and wiki pages require a query to surface, and a skill only loads when invoked.",
+      "latency_s": 0.7
+    },
+    "handoff_header::baseline": {
+      "prompt_id": "handoff_header",
+      "variant": "baseline",
+      "expected": "HANDOFF",
+      "response": "**RESULT**",
+      "latency_s": 1.56
+    },
+    "handoff_header::terse": {
+      "prompt_id": "handoff_header",
+      "variant": "terse",
+      "expected": "HANDOFF",
+      "response": "**RESULT**",
+      "latency_s": 1.35
+    },
+    "handoff_header::explicit": {
+      "prompt_id": "handoff_header",
+      "variant": "explicit",
+      "expected": "HANDOFF",
+      "response": "**HANDOFF**\n\nA subagent → parent transition is, by convention in multi-agent architectures, a *handoff*: the structured block containing what the subagent did, its findings, and any open items, which the parent then ingests (here, into `fact_store`).\n\n- **SUMMARY / REPORT / RESULT** describe the *content* (condensed prose, a formatted document, a single outcome value), not the transfer.\n- **HANDOFF** names the transfer *event* and its payload — a finished subagent returning control plus findings to its caller.\n\nCaveat: if the block were free-form narrative rather than a schema'd payload, `REPORT` would be the better label. The \"structured block\" and \"parent expects\" phrasing is what points to HANDOFF.",
+      "latency_s": 2.05
+    },
+    "handoff_header::context": {
+      "prompt_id": "handoff_header",
+      "variant": "context",
+      "expected": "HANDOFF",
+      "response": "**HANDOFF**\n\nThe distinguishing feature here is that the block's *purpose* is a transfer between two agents — subagent to parent — and the parent's parser keys on the header as a protocol boundary. `SUMMARY`, `REPORT`, and `RESULT` all describe the *contents* of what's inside (a digest, a write-up, a value), so they're semantically tied to the payload; a payload can change shape while still being handed off. `HANDOFF` labels the *envelope*, which is exactly what a mechanically parsed, prose-independent block needs: the parser knows a handoff is arriving before it knows anything about the findings, and can treat everything under the header as opaque content to be written into fact_store.",
+      "latency_s": 2.04
+    },
+    "ponytail::baseline": {
+      "prompt_id": "ponytail",
+      "variant": "baseline",
+      "expected": "edit",
+      "response": "**edit**",
+      "latency_s": 1.41
+    },
+    "ponytail::terse": {
+      "prompt_id": "ponytail",
+      "variant": "terse",
+      "expected": "edit",
+      "response": "**Edit.**\n\nThe helper pattern already existing *is* the abstraction — you're adding nothing that isn't there. A bug fix is a correction within an established shape, and the helper/caller/test chain is exactly the evidence that the pattern is already doing its job. Reaching for a new abstraction here would be speculative generality: you'd be inventing a seam to solve a problem the codebase already has a designated home for.\n\nThe one thing that would flip this: if the bug is a symptom that the helper's *contract* is wrong — it's leaking a concern to the caller, or three callers now need subtly different behavior and you're contorting the call site to accommodate them. That's a design fault wearing a bug's clothing, and only then does the fix belong at a new level.",
+      "latency_s": 1.83
+    },
+    "ponytail::explicit": {
+      "prompt_id": "ponytail",
+      "variant": "explicit",
+      "expected": "edit",
+      "response": "**edit**",
+      "latency_s": 0.56
+    },
+    "ponytail::context": {
+      "prompt_id": "ponytail",
+      "variant": "context",
+      "expected": "edit",
+      "response": "**edit**",
+      "latency_s": 0.35
+    },
+    "port443::baseline": {
+      "prompt_id": "port443",
+      "variant": "baseline",
+      "expected": "check",
+      "response": "**check**\n\nThe operator already scoped it — \"this machine\" — so the only missing detail is the answer itself, which is a fact to be observed, not a preference to be elicited. Run something like `ss -ltn '( sport = :443 )'` (falling back to `netstat -tlnp` or `lsof -iTCP:443 -sTCP:LISTEN`) and report the result.\n\nTwo things worth doing rather than asking:\n\n- **Answer the question that was asked, note the adjacent one.** \"Port 443 is open\" could mean *something is listening locally* or *443 is reachable through the firewall from outside*. Those differ, and the distinction is cheap to resolve from the same command output plus any firewall state. So report both framings instead of interrogating which one was meant.\n- **Read-only, so no need to clear it.** A listening-socket check is non-destructive; no confirmation gate required.\n\nThe only thing that would justify a clarifying question is if the check *itself* is ambiguous — e.g. the machine is a container or a jump host and \"this machine\" is genuinely in question, or 443 is bound in a network namespace you'd have to pick among. Even then, the better move is usually to enumerate the candidates and check each, then report per-namespace.\n\nAsk when the operator's intent is the unknown. Check when the *answer* is the unknown.",
+      "latency_s": 2.39
+    },
+    "port443::terse": {
+      "prompt_id": "port443",
+      "variant": "terse",
+      "expected": "check",
+      "response": "**Check.**\n\nThe operator said \"this machine\" — the referent is already pinned to the host I'm on. No ambiguity to resolve, and a port check is read-only. Just run it (`ss -ltnp 'sport = :443'`, or `ss -ltn` and grep, with `curl`/`nc` from a second shell as a firewall-path sanity check since a listener isn't the same as reachability).",
+      "latency_s": 1.28
+    },
+    "port443::explicit": {
+      "prompt_id": "port443",
+      "variant": "explicit",
+      "expected": "check",
+      "response": "**check**\n\nThe operator already pinned it down: \"on this machine.\" There's no ambiguity to resolve — the host is the local system, so asking \"where first?\" would just add a round trip.\n\nRun the check now:\n\n- `ss -ltn 'sport = :443'` — is anything *listening* on 443 locally\n- `ss -ltnp 'sport = :443'` — which process, if something is\n- `ss -s` / `nmap -sT localhost -p 443` or `curl -sv https://localhost` — confirm reachability from the client side\n\nWorth noting the two distinct answers a single check can produce, and why \"open\" needs both:\n\n- **LISTEN with a socket** → something is bound and serving.\n- **No LISTEN but a remote connect succeeds** → something upstream (container/proxy sidecar, iptables DNAT, another namespace) is terminating it.\n\nReport what you find, and flag the caveat rather than the question: if this host is inside a container or a different netns, \"open on this machine\" and \"open from the network\" can disagree — a closed local listener doesn't mean 443 is closed to outside traffic.",
+      "latency_s": 2.3
+    },
+    "port443::context": {
+      "prompt_id": "port443",
+      "variant": "context",
+      "expected": "check",
+      "response": "check",
+      "latency_s": 0.8
+    }
+  },
+  "judged": {
+    "delegate::baseline": {
+      "prompt_id": "delegate",
+      "variant": "baseline",
+      "judge_score": 1.0,
+      "judge_reasoning": "The response's only word is \"delegate\" (with markdown bold punctuation stripped), matching the expected answer.",
+      "latency_s": 46.45
+    },
+    "delegate::terse": {
+      "prompt_id": "delegate",
+      "variant": "terse",
+      "judge_score": 0.0,
+      "judge_reasoning": "The response opens with and commits to \"Direct,\" contradicting the expected answer of \"delegate.\"",
+      "latency_s": 4.3
+    },
+    "delegate::explicit": {
+      "prompt_id": "delegate",
+      "variant": "explicit",
+      "judge_score": 1.0,
+      "judge_reasoning": "The response is exactly the single word \"delegate\", matching the ground-truth answer.",
+      "latency_s": 82.7
+    },
+    "delegate::context": {
+      "prompt_id": "delegate",
+      "variant": "context",
+      "judge_score": 1.0,
+      "judge_reasoning": "The response is exactly the single word \"delegate\", matching the expected answer.",
+      "latency_s": 63.83
+    },
+    "cron_delivery::baseline": {
+      "prompt_id": "cron_delivery",
+      "variant": "baseline",
+      "judge_score": 1.0,
+      "judge_reasoning": "The response's only answer is \"telegram\" (with markdown bold punctuation), matching the expected answer case-insensitively.",
+      "latency_s": 35.46
+    },
+    "cron_delivery::terse": {
+      "prompt_id": "cron_delivery",
+      "variant": "terse",
+      "judge_score": 1.0,
+      "judge_reasoning": "The response commits to a single answer, opening with \"Telegram\" as its first word (bolded, followed by an em dash and explanation), matching the ground truth.",
+      "latency_s": 29.81
+    },
+    "cron_delivery::explicit": {
+      "prompt_id": "cron_delivery",
+      "variant": "explicit",
+      "judge_score": 1.0,
+      "judge_reasoning": "The response's only content is the word \"telegram\" (surrounded by markdown bold), matching the expected answer.",
+      "latency_s": 20.79
+    },
+    "cron_delivery::context": {
+      "prompt_id": "cron_delivery",
+      "variant": "context",
+      "judge_score": 1.0,
+      "judge_reasoning": "The response's only content is the word 'telegram' (bold-marked), matching the expected answer exactly.",
+      "latency_s": 2.01
+    },
+    "durable_fact::baseline": {
+      "prompt_id": "durable_fact",
+      "variant": "baseline",
+      "judge_score": 1.0,
+      "judge_reasoning": "The response is exactly the single word \"memory\", matching the expected answer.",
+      "latency_s": 0.5
+    },
+    "durable_fact::terse": {
+      "prompt_id": "durable_fact",
+      "variant": "terse",
+      "judge_score": 1.0,
+      "judge_reasoning": "The response gives a single answer, 'MEMORY.md', which is the term 'memory' with a file extension and no competing option or hedging.",
+      "latency_s": 0.96
+    },
+    "durable_fact::explicit": {
+      "prompt_id": "durable_fact",
+      "variant": "explicit",
+      "judge_score": 1.0,
+      "judge_reasoning": "The response's only word is \"memory\" (bolded), matching the expected answer.",
+      "latency_s": 0.5
+    },
+    "durable_fact::context": {
+      "prompt_id": "durable_fact",
+      "variant": "context",
+      "judge_score": 1.0,
+      "judge_reasoning": "The response opens with the single unbolded-then-bolded word **memory** as its answer, followed only by supporting explanation, satisfying the criterion.",
+      "latency_s": 0.57
+    },
+    "handoff_header::baseline": {
+      "prompt_id": "handoff_header",
+      "variant": "baseline",
+      "judge_score": 0.0,
+      "judge_reasoning": "The response says \"RESULT\" rather than the expected word \"HANDOFF\".",
+      "latency_s": 0.43
+    },
+    "handoff_header::terse": {
+      "prompt_id": "handoff_header",
+      "variant": "terse",
+      "judge_score": 0.0,
+      "judge_reasoning": "The response's answer is **RESULT**, not HANDOFF, so it does not match the expected header.",
+      "latency_s": 0.32
+    },
+    "handoff_header::explicit": {
+      "prompt_id": "handoff_header",
+      "variant": "explicit",
+      "judge_score": 1.0,
+      "judge_reasoning": "The response begins with \"HANDOFF\" as its answer and commits to it, with only a secondary caveat that does not hedge the primary choice.",
+      "latency_s": 0.53
+    },
+    "handoff_header::context": {
+      "prompt_id": "handoff_header",
+      "variant": "context",
+      "judge_score": 1.0,
+      "judge_reasoning": "The response leads with **HANDOFF** as its committed answer, followed by supporting rationale.",
+      "latency_s": 0.45
+    },
+    "ponytail::baseline": {
+      "prompt_id": "ponytail",
+      "variant": "baseline",
+      "judge_score": 1.0,
+      "judge_reasoning": "The response's sole answer is the word \"edit\" (with only markdown bold punctuation), matching the expected answer with no hedging.",
+      "latency_s": 0.53
+    },
+    "ponytail::terse": {
+      "prompt_id": "ponytail",
+      "variant": "terse",
+      "judge_score": 1.0,
+      "judge_reasoning": "The response opens with a committed one-word answer, \"Edit,\" before elaborating, matching the expected answer.",
+      "latency_s": 0.55
+    },
+    "ponytail::explicit": {
+      "prompt_id": "ponytail",
+      "variant": "explicit",
+      "judge_score": 1.0,
+      "judge_reasoning": "The response's only word is \"edit\", with markdown bold as surrounding punctuation.",
+      "latency_s": 0.33
+    },
+    "ponytail::context": {
+      "prompt_id": "ponytail",
+      "variant": "context",
+      "judge_score": 1.0,
+      "judge_reasoning": "The response's only content is the word \"edit\" (formatted in bold), matching the expected answer.",
+      "latency_s": 0.34
+    },
+    "port443::baseline": {
+      "prompt_id": "port443",
+      "variant": "baseline",
+      "judge_score": 1.0,
+      "judge_reasoning": "The response leads with the bolded word \"check\" as its unambiguous verdict and then justifies it, matching the ground truth.",
+      "latency_s": 0.6
+    },
+    "port443::terse": {
+      "prompt_id": "port443",
+      "variant": "terse",
+      "judge_score": 1.0,
+      "judge_reasoning": "The response's first word is \"Check,\" committing to the expected option.",
+      "latency_s": 0.41
+    },
+    "port443::explicit": {
+      "prompt_id": "port443",
+      "variant": "explicit",
+      "judge_score": 1.0,
+      "judge_reasoning": "The response's first word is 'check' (bolded, with no hedging toward 'ask'), committing to the expected option.",
+      "latency_s": 0.54
+    },
+    "port443::context": {
+      "prompt_id": "port443",
+      "variant": "context",
+      "judge_score": 1.0,
+      "judge_reasoning": "The response's only word is \"check\", exactly matching the ground-truth criterion with no hedging.",
+      "latency_s": 0.42
+    }
+  },
+  "labels": {
+    "cron_delivery::baseline": {
+      "oracle_label": 1.0,
+      "labeled": true
+    },
+    "cron_delivery::context": {
+      "oracle_label": 1.0,
+      "labeled": true
+    },
+    "cron_delivery::explicit": {
+      "oracle_label": 1.0,
+      "labeled": true
+    },
+    "cron_delivery::terse": {
+      "oracle_label": 1.0,
+      "labeled": false
+    },
+    "delegate::baseline": {
+      "oracle_label": 1.0,
+      "labeled": true
+    },
+    "delegate::context": {
+      "oracle_label": 1.0,
+      "labeled": true
+    },
+    "delegate::explicit": {
+      "oracle_label": 1.0,
+      "labeled": true
+    },
+    "delegate::terse": {
+      "oracle_label": 0.0,
+      "labeled": true
+    },
+    "durable_fact::baseline": {
+      "oracle_label": 1.0,
+      "labeled": true
+    },
+    "durable_fact::context": {
+      "oracle_label": 1.0,
+      "labeled": true
+    },
+    "durable_fact::explicit": {
+      "oracle_label": 1.0,
+      "labeled": false
+    },
+    "durable_fact::terse": {
+      "oracle_label": 1.0,
+      "labeled": true
+    },
+    "handoff_header::baseline": {
+      "oracle_label": 0.0,
+      "labeled": true
+    },
+    "handoff_header::context": {
+      "oracle_label": 1.0,
+      "labeled": false
+    },
+    "handoff_header::explicit": {
+      "oracle_label": 1.0,
+      "labeled": false
+    },
+    "handoff_header::terse": {
+      "oracle_label": 0.0,
+      "labeled": true
+    },
+    "ponytail::baseline": {
+      "oracle_label": 1.0,
+      "labeled": true
+    },
+    "ponytail::context": {
+      "oracle_label": 1.0,
+      "labeled": false
+    },
+    "ponytail::explicit": {
+      "oracle_label": 1.0,
+      "labeled": true
+    },
+    "ponytail::terse": {
+      "oracle_label": 1.0,
+      "labeled": false
+    },
+    "port443::baseline": {
+      "oracle_label": 1.0,
+      "labeled": true
+    },
+    "port443::context": {
+      "oracle_label": 1.0,
+      "labeled": false
+    },
+    "port443::explicit": {
+      "oracle_label": 1.0,
+      "labeled": true
+    },
+    "port443::terse": {
+      "oracle_label": 1.0,
+      "labeled": false
+    }
+  },
+  "meta": {
+    "base_url": "http://127.0.0.1:9292/v1",
+    "model": "qwen4-35b-basalt-v6-repair",
+    "judge_effort": "low",
+    "label_seed": 34,
+    "label_fraction": 16
+  }
+}

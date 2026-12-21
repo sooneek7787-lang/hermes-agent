@@ -361,3 +361,14 @@ infografico/
 /pm/.lock.json.lock
 
 apps/desktop/.dist-build*
+
+# wave34 eval-calibration venv/wheels (sandbox workarounds, see cache/reports/eval-calibration-wave34-2026-12-20.md)
+.venv-eval/
+.wheels/
+.pip-cache/
+.uv-cache/
+.ptmp/
+# agentacct local state and secrets
+.agent-sentinel/state/
+.agent-sentinel/*.db
+.agent-sentinel/*.jsonl

@@ -180,6 +180,9 @@ _KEEP_BY_KIND: dict[str, tuple[str, ...]] = {
     "cron_execution": ("status", "job_key", "source", "duration_ms", "delivery_outcome", "error_class"),
 }
 
+# gen_ai semconv operation.name aliases per event kind (see _span_attrs).
+GEN_AI_OPERATION_BY_KIND: dict[str, str] = {"cron_execution": "invoke_agent"}
+
 
 def _allowlisted_attrs(ev: dict[str, Any], keys: Iterable[str]) -> dict[str, Any]:
     """``hermes.<key>`` attributes for present keys; string values are redacted and bounded."""
@@ -195,6 +198,12 @@ def _span_attrs(ev: dict[str, Any]) -> dict[str, Any]:
     """Span attributes for a monitoring event (content-free by construction)."""
     kind = ev.get("event")
     attrs: dict[str, Any] = {"hermes.event": kind or "unknown"}
+    # gen_ai semconv (open-telemetry/semantic-conventions, Apache-2.0): operation.name
+    # alias per event kind. The gateway plane only carries cron execution (a scheduled
+    # agent-job run -> invoke_agent); agent/tool spans arrive with a turn-level plane.
+    op = GEN_AI_OPERATION_BY_KIND.get(kind or "")
+    if op:
+        attrs["gen_ai.operation.name"] = op
     attrs.update(_allowlisted_attrs(ev, _KEEP_BY_KIND.get(kind, ())))  # type: ignore[arg-type]
     return attrs
 

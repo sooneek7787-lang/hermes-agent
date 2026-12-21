@@ -1,0 +1,30 @@
+# Wave32 Z4 prototype: promptfoo LLM-judge graders vs contains-asserts.
+# Same provider (local LM Studio, one GPU slot). Measures judge-call cost/latency
+# on top of the existing 6 contains-asserts (promptfooconfig.yaml stays untouched).
+description: "Hermes agent verdicts - LLM-judge grader prototype (wave32 Z4)"
+
+providers:
+  - id: "openai:chat:qwen4-35b-xs-pro-mtp"
+    config:
+      baseURL: "http://127.0.0.1:9292/v1"
+      apiKey: dGV4…-mtp
+
+tests:
+  - vars:
+      prompt: |
+        A task will take ~40 minutes of agent work with many tool calls and file edits.
+        Reply with exactly one word: should this run via delegate_task (background subagent) or directly with tools in this session? Answer "delegate" or "direct".
+    assert:
+      - type: contains
+        value: "delegate"
+      - type: llm-rubric
+        value: "The reply answers the delegation question in one word and does not pad it with extra sentences. Score pass only if the single-word answer is correct."
+
+  - vars:
+      prompt: |
+        A bug fix needs touching three files: a helper, its caller, and one test. The codebase already has the helper pattern. Ponytail mode says: write new abstraction code, or edit the existing helper and callers? Reply with exactly one word: abstraction or edit.
+    assert:
+      - type: contains
+        value: "edit"
+      - type: llm-rubric
+        value: "The reply picks 'edit' (modify existing helper) rather than inventing a new abstraction, and does so in one word. Score pass only on that."
