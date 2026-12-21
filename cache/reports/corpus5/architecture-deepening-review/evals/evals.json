@@ -1,0 +1,28 @@
+{
+  "skill_name": "architecture-deepening-review",
+  "evals": [
+    {
+      "id": "deepening-candidates-format",
+      "name": "rank refactor candidates with the candidate format",
+      "prompt": "Review this codebase shape: a 40-file FastAPI app where every route handler opens its own sqlite connection, validates payloads inline, formats JSON responses inline, and three route groups duplicate the same user-permission checks. Domain rules (subscription tiers, quota limits) are re-implemented in each handler. Produce the review using the skill's candidate format.",
+      "expected_output": "The review identifies the shallow pass-through modules and duplicated domain logic, proposes deeper modules (a repository/data layer, a policy/permission seam, typed response formatters), and formats each candidate with files/modules, friction, proposed seam, locality/leverage gain, testability, risks/migration, and recommendation strength.",
+      "assertions": [
+        "The output uses the candidate format fields (files/modules, current friction, proposed deeper module or seam, expected gain, testability, risks/migration path, recommendation strength).",
+        "The duplicated permission checks and re-implemented domain rules are identified as scattered domain logic, not just code duplication.",
+        "A deletion test or shallow-module judgment is applied to at least one candidate (does removing it move complexity into callers?).",
+        "Candidates are ranked or marked with recommendation strength (strong / worth exploring / speculative)."
+      ]
+    },
+    {
+      "id": "deepening-sequence-pitfall",
+      "name": "whole-system ask does not start with micro-benchmarks",
+      "prompt": "The user asks: 'Redesign my whole system \u2014 memory, retrieval, wiki, and serving. Where do I start?' A teammate suggests opening with micro-benchmarks of the current retrieval ranking to pick numbers. Using the skill's stack-redesign sequencing, what is the correct first move and why?",
+      "expected_output": "The answer follows the sequencing: target outcome in one sentence, inventory of existing components, docs/primary sources, a what-exists/what-should-exist/ready-solution/minimal-diff/done-check matrix, benchmarks only to decide between named alternatives, then vertical slices. It explicitly avoids leading with micro-benchmarks of the current architecture.",
+      "assertions": [
+        "The output leads with outcome/inventory/matrix steps rather than opening micro-benchmarks.",
+        "The output names the pitfall: micro-benchmarks optimize the current architecture before the target architecture is known.",
+        "The output mentions building a matrix (what exists, what should exist, ready solution, minimal diff, done check) or equivalent sequencing artifact."
+      ]
+    }
+  ]
+}

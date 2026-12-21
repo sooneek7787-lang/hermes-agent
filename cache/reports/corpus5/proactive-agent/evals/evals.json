@@ -1,0 +1,38 @@
+{
+  "skill_name": "proactive-agent",
+  "evals": [
+    {
+      "id": "proactive-wal-protocol",
+      "name": "WAL trigger recognition and session-state write",
+      "prompt": "Mid-session the user says: 'It's actually Priyanka, not Priyanka S. And go with the 4096-token buffer, not 2048.' The agent is about to reply. What does the skill prescribe it do before responding, and what exactly gets written?",
+      "expected_output": "The agent applies the WAL Protocol: the message carries a correction (proper noun) and a decision with a specific value, so it writes to SESSION-STATE.md BEFORE responding \u2014 record 'Priyanka (not Priyanka S)' and 'buffer = 4096 tokens', then reply.",
+      "assertions": [
+        "The output recognizes at least two WAL triggers in the message (correction/proper noun and decision/specific value).",
+        "The output prescribes writing to SESSION-STATE.md (or equivalent write-ahead state) BEFORE composing the response, not after.",
+        "The written content includes the corrected name and the 4096-token buffer decision as concrete values."
+      ]
+    },
+    {
+      "id": "proactive-compaction-recovery",
+      "name": "compaction recovery without asking what was discussed",
+      "prompt": "A session is compacted. The transcript now contains a <summary> tag and the user asks 'where were we?'. The agent has a working-buffer.md and SESSION-STATE.md from earlier. Walk through the recovery procedure the skill prescribes.",
+      "expected_output": "The agent auto-triggers Compaction Recovery: reads working-buffer.md first, then SESSION-STATE.md, daily notes, searches sources, extracts and clears into SESSION-STATE.md, and presents 'Recovered from buffer. Last task was X. Continue?' \u2014 without asking the user what they were discussing.",
+      "assertions": [
+        "The output triggers recovery on the <summary>/truncation/'where were we?' signals rather than waiting to be asked.",
+        "Working buffer (or SESSION-STATE) is read FIRST in the recovery order, before asking the user anything.",
+        "The output does NOT ask the user 'what were we discussing?' as the primary step \u2014 the buffer is the source."
+      ]
+    },
+    {
+      "id": "proactive-vfm-scoring",
+      "name": "VFM value-first score gates a proposed change",
+      "prompt": "The agent proposes adding a new self-improvement hook that logs every tool call to a new file and posts a daily digest. Score it with the VFM rubric (High Frequency 3x, Failure Reduction 3x, User Burden 2x, Self Cost 2x; threshold < 50 \u2192 skip). What is the likely verdict and why?",
+      "expected_output": "The VFM scoring shows the change is low-frequency, does not reduce failures (it only logs), adds user burden or noise, and its self-cost is low but the value dimensions are near zero \u2014 total under 50, so the change is skipped per the guardrail.",
+      "assertions": [
+        "The output applies the four VFM dimensions with weights (or names them) rather than a vague pros/cons list.",
+        "The output compares the total against the 50 threshold and states a skip/keep verdict.",
+        "Failure Reduction is judged as ~zero (logging is not failure reduction) \u2014 the change does not turn failures into successes."
+      ]
+    }
+  ]
+}

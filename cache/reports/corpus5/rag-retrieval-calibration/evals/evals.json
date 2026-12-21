@@ -1,0 +1,37 @@
+{
+  "skill_name": "rag-retrieval-calibration",
+  "evals": [
+    {
+      "id": "calibration-reranker-vs-distance",
+      "name": "verdict metric choice and cluster calibration",
+      "prompt": "You have a RAG pull: query 'how do we calibrate the abstention threshold?'. The reranker scores a directory/aggregator page 4.9 and a substantive calibration note 3.2; vector distances are 0.41 (aggregator) and 0.78 (note). You also have 3 queries where material definitely exists and 3 from a foreign domain. Which metric decides the verdict, what threshold procedure do you run, and how do you report the two leaders?",
+      "expected_output": "The answer decides by the cross-encoder (reranker) score, not vector distance; builds the two clusters (3+ exists, 3+ foreign), takes MAX has-answer and MIN gap on both metrics and sets the threshold between them, rounds the number, and writes the extremes as a comment next to the constant; yields TWO pointers (top scorer AND best substantive page, excluding directory/aggregate files).",
+      "assertions": [
+        "The verdict is decided by the reranker/cross-encoder score rather than vector distance, with the reason (separating power).",
+        "The calibration procedure uses two clusters (3+ material-exists, 3+ foreign) and sets the threshold between MAX has-answer and MIN gap, writing extremes as a comment.",
+        "The output yields TWO pointers: the top scorer AND the best substantive page, excluding the directory/aggregate page."
+      ]
+    },
+    {
+      "id": "calibration-coverage-signal-orientation",
+      "name": "coverage subtraction orientation in both branches",
+      "prompt": "A colleague implements the coverage signal: in the distance branch they compute d - W*coverage, and in the score branch they compute -float(s) + W*coverage, reasoning that coverage should 'add credit' for term matches. Is the orientation right? What breaks, and what is the corrected form?",
+      "expected_output": "The score branch orientation is wrong: coverage is SUBTRACTED in both branches (distance: d - W*coverage; score: -float(s) - W*coverage), so substantive content ranks lower/better. Adding coverage in the score branch penalises substantive pages. Also flag case-normalisation: match once with text.lower().",
+      "assertions": [
+        "The output identifies the score branch (+W*coverage) as the wrong orientation.",
+        "The corrected form subtracts coverage in both branches: d - W*coverage and -float(s) - W*coverage.",
+        "The output explains the consequence: adding coverage in the score branch penalises substantive pages / inverts the ranking."
+      ]
+    },
+    {
+      "id": "calibration-reranker-unavailable-fallback",
+      "name": "degraded path when reranker is unavailable",
+      "prompt": "A RAG query runs and stderr prints 'WARN: reranker unavailable'. The pull still returns hits with vector distances. How do you decide the verdict, and how must the report label it?",
+      "expected_output": "The answer falls back to vector distance as an emergency path (not an equal choice) and flags it as degraded in the report, per the fallback rule.",
+      "assertions": [
+        "The output falls back to distance-based decision when the reranker is unavailable.",
+        "The output flags the result as a degraded/emergency path in the report, not as an equal-quality choice."
+      ]
+    }
+  ]
+}

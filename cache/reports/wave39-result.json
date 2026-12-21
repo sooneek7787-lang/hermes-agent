@@ -1,0 +1,47 @@
+{
+  "passed": 70,
+  "failed": 34,
+  "skills": [
+    {
+      "skill": "anti-slop-review",
+      "slug": "anti-slop-review",
+      "relPath": "anti-slop-review",
+      "evals": 2,
+      "passRate": 1,
+      "benchmarkPath": "/home/soonnek/hermes-agent/.worktrees/subagent-sa-0-ea538cce/.eval-workspace/wave39/anti-slop-review/benchmark.json"
+    },
+    {
+      "skill": "architecture-deepening-review",
+      "slug": "architecture-deepening-review",
+      "relPath": "architecture-deepening-review",
+      "evals": 2,
+      "passRate": 1,
+      "benchmarkPath": "/home/soonnek/hermes-agent/.worktrees/subagent-sa-0-ea538cce/.eval-workspace/wave39/architecture-deepening-review/benchmark.json"
+    },
+    {
+      "skill": "nvidia-skill-finder",
+      "slug": "nvidia-skill-finder",
+      "relPath": "nvidia-skill-finder",
+      "evals": 18,
+      "passRate": 0.5342465753424658,
+      "benchmarkPath": "/home/soonnek/hermes-agent/.worktrees/subagent-sa-0-ea538cce/.eval-workspace/wave39/nvidia-skill-finder/benchmark.json"
+    },
+    {
+      "skill": "proactive-agent",
+      "slug": "proactive-agent",
+      "relPath": "proactive-agent",
+      "evals": 3,
+      "passRate": 1,
+      "benchmarkPath": "/home/soonnek/hermes-agent/.worktrees/subagent-sa-0-ea538cce/.eval-workspace/wave39/proactive-agent/benchmark.json"
+    },
+    {
+      "skill": "rag-retrieval-calibration",
+      "slug": "rag-retrieval-calibration",
+      "relPath": "rag-retrieval-calibration",
+      "evals": 3,
+      "passRate": 1,
+      "benchmarkPath": "/home/soonnek/hermes-agent/.worktrees/subagent-sa-0-ea538cce/.eval-workspace/wave39/rag-retrieval-calibration/benchmark.json"
+    }
+  ],
+  "workspaceRoot": "/home/soonnek/hermes-agent/.worktrees/subagent-sa-0-ea538cce/.eval-workspace/wave39"
+}
