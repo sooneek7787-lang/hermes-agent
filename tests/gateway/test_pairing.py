@@ -510,7 +510,6 @@ class TestRevoke:
         revoke_done = threading.Event()
         revoke_result = []
         real_load = dashboard._load_json_for_update
-        started = []
 
         def revoke_in_other_process():
             revoke_result.append(cli.revoke("telegram", "carol"))
@@ -527,7 +526,7 @@ class TestRevoke:
                            what="the revoke finished or blocked on the pairing lock")
             return data
 
-        dashboard._load_json = load_then_let_revoke_run
+        dashboard._load_json_for_update = load_then_let_revoke_run
         approver = threading.Thread(target=dashboard.approve_code, args=("telegram", code), name="dashboard")
         approver.start()
         approver.join(10)
