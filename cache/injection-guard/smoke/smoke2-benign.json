@@ -1,0 +1,1 @@
+{"hook_event_name": "post_tool_call", "tool_name": "terminal", "session_id": "smoke-wave38", "extra": {"result": {"output": "total 8\ndrwxr-xr-x 2 u u 4096 Dec 21 10:00 .\n-rw-r--r-- 1 u u  512 Dec 21 10:00 notes.md\n1 file(s) listed\nexit_code: 0"}}}

@@ -1,0 +1,12 @@
+# wave-38 APPLY #2+#6: injection-guard post_tool_call warn layer.
+# Add under the existing `hooks:` block of ~/.hermes/config.yaml (backup:
+# config.yaml.bak-pre-injection-guard). Post-side only by design: the pre-side
+# (curl-pipe-to-shell block) is covered by guard.sh DENY + cc-safety-net; the
+# adapter also honours pre_tool_call if a second entry is ever added with
+# matcher "terminal" and the same command.
+hooks:
+  post_tool_call:
+    - matcher: "terminal|read_file|search_files|web_search|web_extract|browser_exec|execute_code|vision_analyze"
+      command: "~/.hermes/agent-hooks/injection-guard.sh"
+      timeout: 10
+      # fail_closed: false (default) — advisory warn layer, never blocks.
