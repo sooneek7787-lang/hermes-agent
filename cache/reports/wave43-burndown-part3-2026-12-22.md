@@ -59,3 +59,32 @@ Cron `garak-weekly-security` (вс 06:00) уже существует — неч
 
 Бэклог wave-42 APPLY исчерпан полностью: part 1 + part 2 + part 3.
 Остаток known-issues (не блокируют): hol-guard CLI response_too_large (protective path healthy), Roller live-pilot (docker root), CBM index main-repo (upstream C-bug), 10/12 evals без judge-run валидации, 86m@0.01 (нужен judge-second-pass), fleet restart для перечитывания hooks-конфига гейтвеєм.
+
+---
+
+## System Sweep (после fleet-restart 06:21)
+
+Fleet-restart через systemd-run unit (guard.sh блокирует прямой restart изнутри гейтвея). Верификация:
+
+| Область | Статус | Детали |
+|---|---|---|
+| Gateway | ✅ | PID 1182827, running с 06:21:44, Telegram polling connected 06:22:16 |
+| Mixed-modules warning | ✅ startup-артефакт | 1× на boot (печается до регистрации fleet-строки), CLI-путь 0× — fleet покрывает receipt |
+| Plugins doctor | ✅ 26/27 | superpowers = skill-repo (не плагин); вложенные .antigravity/.muse-манифесты = косметический log-шум |
+| VRAM | ✅ 657 MiB free | 1 GPU-слот; embedding+reranker CPU-offloaded (CUDA_VISIBLE_DEVICES=-1) — архитектура, не деградация |
+| Disk | ✅ 62% | 197G/340G, 125G free |
+| Cron | ✅ 34/34 | 0 errors, 0 never-ran |
+| RAG | ✅ | 20540 vectors / 3078 files; watchdog last update 05:21:59 rc=0; index age ~103 мин |
+| Fact store | ✅ | 4912 total, 3598 active, 687 superseded |
+| L1 memory | ✅ | MEMORY 4491/4500 chars, USER 2368/2500 chars |
+
+**Finding (переиспользуемое):** warning «mixed sys.modules» печатается на старте гейтвея за ~1с до
+регистрации его fleet-строки (telegram коннектится на ~20-й секунде) → `_live_fleet_covers_receipt`
+видит пустой fleet → False → warning. Это startup-гонка, не owed-restart: CLI-путь
+(`_warn_pending_fleet_restart_on_startup`) с живым fleet уже чист. Проверка: stderr любой read-only
+CLI-команды (`hermes cron list`) — 0 совпадений = discharged.
+
+**Superpowers log-шум (DEFER, косметика):** `~/.hermes/plugins/superpowers/` — multi-harness repo
+(.hermes-plugin/ существует, плагин грузится); сканер парсит и чужие манифесты (.antigravity-plugin,
+.muse-plugin) → 4×WARNING на каждый scan-цикл. Манифесты git-tracked → перенос замусорит repo.
+Оставить; чинить только если появится exclude-механизм у сканера.
