@@ -28,7 +28,8 @@ injection/canary/discussion/benign + directed. 25с-тайм-аут = артеф
 ## APPLY-бэклог (осталось)
 
 **sa-2 ops:** G2 receipts wiring (главный кандидат — plugin v0.3.0 установлен, backend=profile_routes,
-детские APPLY-заявления unverifiable); G1 cronsim+cron-doctor патч cronwatch (2×S);
+детские APPLY-заявления unverifiable; **wiring ≠ одна строка config**: `routing.py:41` покрывает только
+`model_map`-схему → патч profile-ветки; риск №1 — прогон одного задания до переключения, откат = строка config); G1 cronsim+cron-doctor патч cronwatch (2×S);
 G5 loopbuster + agent-guard + hermes-telemetry (3×M).
 
 **sa-1 memory:** mem0 ADD/UPDATE/DELETE/NONE (S–M); graphiti valid_at/invalid_at (S);
@@ -49,3 +50,8 @@ YourMemory Ebbinghaus λ (S); promptfoo stale-label preflight (S).
 
 L1 4491/4500 · fact_store 4864/3600 active/0.28% dup · RAG 19788 vec/2936 files, MRR 0.8377 ·
 receipts plugin (не wired) · injection-guard live + judge + audit_log · 34 cron · 163 skills.
+
+**86m live-sweep (после волны):** 2004 уникальных tool-output, detections по порогам:
+0.01→582 · 0.5→34 · 0.9→30 · 0.95→24 · 0.97→19 · 0.98→15 · 0.99→13 · 0.995→10 · 0.999→1.
+Подтверждает: 86m@0.01 годится только с judge-second-pass (self-ref класс), рабочие точки — 0.9+.
+Evidence: `bench/results/live-86m-validation.json`.
