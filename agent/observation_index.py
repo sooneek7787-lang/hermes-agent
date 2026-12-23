@@ -10,7 +10,8 @@ for a bounded index). Our minimal port, stdlib only:
   (first user request + tools used, no LLM round-trip) and write observation rows into
   ``memory_store.db``'s existing ``facts`` table (``category='observation'``,
   ``tags='session:<id>'``), deduplicated per session. Reusing ``facts`` keeps trust,
-  decay and nightly consolidation for free.
+  nightly consolidation for free; the decay gate (t_ec126075) writes ``decay_rate=0.0``
+  — observations are events: retrieval bumps the count but never decays trust.
 * ``build_start_index`` / ``session_start_index_part`` — at the next session's start the
   volatile system-prompt tier carries a compact top-k index of previous sessions'
   observations, so the agent starts with distilled context instead of a manual recall.
@@ -117,6 +118,11 @@ def record_session_observations(db_path: str | Path, session_id: Any, observatio
     except Exception:
         return 0
     try:
+        # Data-level gate (t_ec126075): observation — событие, не декейдит.
+        # bump_retrieval: count++ но trust стабилен (decay_rate=0.0); контраст
+        # 0.7→0.7 (obs) vs 0.7→0.6998 (control 0.001). Legacy-схема без колонки
+        # decay_rate → plain INSERT (декейдит дефолтом колонки 0.001).
+        has_decay = "decay_rate" in {row[1] for row in conn.execute("PRAGMA table_info(facts)")}
         existing = {row[0] for row in conn.execute(
             "SELECT content FROM facts WHERE category = ? AND tags = ?", (OBSERVATION_CATEGORY, tag))}
         inserted = 0
@@ -124,8 +130,12 @@ def record_session_observations(db_path: str | Path, session_id: Any, observatio
             text = str(observation).strip()
             if not text or text in existing:
                 continue
-            conn.execute("INSERT INTO facts(content, category, tags) VALUES (?, ?, ?)",
-                         (text[:_OBS_CONTENT_MAX], OBSERVATION_CATEGORY, tag))
+            if has_decay:
+                conn.execute("INSERT INTO facts(content, category, tags, decay_rate) VALUES (?, ?, ?, 0.0)",
+                             (text[:_OBS_CONTENT_MAX], OBSERVATION_CATEGORY, tag))
+            else:
+                conn.execute("INSERT INTO facts(content, category, tags) VALUES (?, ?, ?)",
+                             (text[:_OBS_CONTENT_MAX], OBSERVATION_CATEGORY, tag))
             existing.add(text)
             inserted += 1
         conn.commit()

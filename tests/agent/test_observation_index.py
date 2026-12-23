@@ -39,6 +39,25 @@ CREATE TABLE facts (
     updated_at      TIMESTAMP DEFAULT CURRENT_TIMESTAMP,
     source          TEXT DEFAULT '',
     state           TEXT DEFAULT 'active',
+    superseded_by   INTEGER,
+    decay_rate      REAL DEFAULT 0.001
+)
+"""
+
+# Legacy-схема без колонки decay_rate (pre-migration базы) — fallback-ветка INSERT.
+_LEGACY_FACTS_SCHEMA = """
+CREATE TABLE facts (
+    fact_id         INTEGER PRIMARY KEY AUTOINCREMENT,
+    content         TEXT NOT NULL,
+    category        TEXT DEFAULT 'general',
+    tags            TEXT DEFAULT '',
+    trust_score     REAL DEFAULT 0.5,
+    retrieval_count INTEGER DEFAULT 0,
+    helpful_count   INTEGER DEFAULT 0,
+    created_at      TIMESTAMP DEFAULT CURRENT_TIMESTAMP,
+    updated_at      TIMESTAMP DEFAULT CURRENT_TIMESTAMP,
+    source          TEXT DEFAULT '',
+    state           TEXT DEFAULT 'active',
     superseded_by   INTEGER
 )
 """
@@ -240,3 +259,39 @@ def test_context_compressor_session_end_records_observations(db_path, monkeypatc
     rows = _rows(db_path)
     assert rows, "on_session_end must record observation rows"
     assert all(tags == "session:s9" for _, _, tags in rows)
+
+
+def test_record_sets_decay_rate_zero_gate(db_path):
+    """t_ec126075 data-level gate: observation — событие, не декейдит (decay_rate=0.0).
+
+    bump_retrieval: count++ но trust стабилен (контраст 0.7→0.7 obs vs 0.7→0.6998 control).
+    """
+    record_session_observations(db_path, "gate-sess", [
+        "Запрос сессии: gate A",
+        "Инструменты сессии: gate B",
+    ])
+    conn = sqlite3.connect(db_path)
+    try:
+        rows = conn.execute(
+            "SELECT decay_rate FROM facts WHERE category = ?", (OBSERVATION_CATEGORY,)).fetchall()
+    finally:
+        conn.close()
+    assert len(rows) == 2
+    assert all(r[0] == 0.0 for r in rows), f"gate: decay_rate must be 0.0, got {rows}"
+
+
+def test_record_legacy_schema_without_decay_rate_falls_back(tmp_path):
+    """Legacy-схема без колонки decay_rate → plain INSERT, без исключения (fail-soft)."""
+    legacy = tmp_path / "legacy.db"
+    conn = sqlite3.connect(legacy)
+    conn.executescript(_LEGACY_FACTS_SCHEMA)
+    conn.commit()
+    conn.close()
+    count = record_session_observations(legacy, "legacy-sess", ["Запрос сессии: legacy"])
+    assert count == 1
+    conn = sqlite3.connect(legacy)
+    try:
+        rows = conn.execute("SELECT content, category FROM facts").fetchall()
+    finally:
+        conn.close()
+    assert rows == [("Запрос сессии: legacy", OBSERVATION_CATEGORY)]
