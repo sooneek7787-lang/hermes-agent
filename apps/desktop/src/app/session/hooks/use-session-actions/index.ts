@@ -226,7 +226,7 @@ import {
   upsertOptimisticSession,
   upsertUnlistedSessionOwner
 } from './utils'
-import { applyWarmEntryMessages, resolveWarmPaintMessages, shouldPersistWarmTranscriptTail } from './warm-resume'
+import { applyWarmEntryMessages, resolveWarmPaintMessages } from './warm-resume'
 
 // How long we keep creatingSessionRef after create/fork navigate before giving up
 // if the router never lands on the pending stored id (stuck navigate / lost race).
@@ -1669,7 +1669,6 @@ export function useSessionActions({
 
               releaseTranscriptView()
 
-              let transcriptChanged = false
               const reconcileActivatedState = (state: ClientSessionState): ClientSessionState => {
                 // #95595: the reconcilers above always produce fresh
                 // message objects, so an unconditional publish replaces the
@@ -1679,10 +1678,6 @@ export function useSessionActions({
                 // Keep the existing array when the content is unchanged —
                 // same guard the cold-resume path uses below.
                 const messages = preserveEquivalentTranscript(state.messages, visibleActivatedMessages)
-
-                if (messages !== state.messages) {
-                  transcriptChanged = true
-                }
 
                 return {
                   ...state,
@@ -1714,19 +1709,18 @@ export function useSessionActions({
               }
 
               hydration.release()
-              // Cache backend transcript truth only; skip when unchanged and proven.
-              if (shouldPersistWarmTranscriptTail({ activatedMessages, transcriptChanged, hasValidProvenance, pendingClarifyProjection, clearedClarifyProjection, pendingConnectionProjection })) {
-                saveTranscriptTail(
-                  storedSessionId,
-                  stripPendingClarifyProjectionForCache(
-                    activatedMessages,
-                    pendingClarify?.requestId ??
-                      pendingClarifyState.cleared?.requestId ??
-                      $clarifyRequests.get()[cachedRuntimeId]?.requestId
-                  ),
-                  sessionRestScope
-                )
-              }
+              // Always save the activated transcript tail so later in-memory turns
+              // are persisted, LRU recency stays accurate, and cleared caches refill.
+              saveTranscriptTail(
+                storedSessionId,
+                stripPendingClarifyProjectionForCache(
+                  activatedMessages,
+                  pendingClarify?.requestId ??
+                    pendingClarifyState.cleared?.requestId ??
+                    $clarifyRequests.get()[cachedRuntimeId]?.requestId
+                ),
+                sessionRestScope
+              )
 
               return
             }
