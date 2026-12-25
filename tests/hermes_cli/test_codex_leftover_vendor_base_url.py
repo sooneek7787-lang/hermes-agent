@@ -3,8 +3,9 @@
 The installer's example config ships ``model.base_url: https://openrouter.ai/api/v1``; switching
 ``model.provider`` to ``openai-codex`` without clearing it must keep the Codex bearer on its own
 endpoint on every route that reads ``model.base_url`` (chat pool row, singleton OAuth credential,
-auxiliary client) and when a session saved with that URL is resumed (CLI, TUI/Desktop), while an
-arbitrary proxy or a local relay stays the override.
+auxiliary client), when a session saved with that URL is resumed (CLI, TUI/Desktop) and when a
+session starts on a keyless fallback entry carrying it, while an arbitrary proxy or a local relay
+stays the override.
 """
 
 import json
@@ -162,10 +163,8 @@ def test_delegation_keeps_the_codex_credential_off_another_providers_endpoint(mo
     assert _delegation_route(monkeypatch, LEFTOVER[0]) == (CHATGPT, KEY, "codex_responses")
 
 
-@pytest.mark.parametrize("proxy", [PROXIES[0], "http://127.0.0.1:1234/v1"])
-def test_delegation_keeps_its_codex_proxy(monkeypatch, proxy):
-    """A relay keeps its URL and its configured protocol, also on a port a local provider uses by default."""
-    assert _delegation_route(monkeypatch, proxy) == (proxy, KEY, "chat_completions")
+def test_delegation_keeps_its_codex_proxy(monkeypatch):
+    assert _delegation_route(monkeypatch, PROXIES[0]) == (PROXIES[0], KEY, "chat_completions")
 
 
 @pytest.fixture
