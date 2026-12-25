@@ -236,10 +236,9 @@ def _is_delegated_child_cli_mutation(args: argparse.Namespace) -> bool:
 
 
 def _host_path_form(args: argparse.Namespace) -> Optional[str]:
-    """The form of a parsed invocation that names a path on the machine running Hermes, controls
-    the dispatcher or its workers there, or deletes files as maintenance, under its full spelling; None
-    for every other form. Read from the parsed arguments, so an abbreviated option (``--body-f``) is the
-    same form."""
+    """The form of a parsed invocation that names a path on the machine running Hermes, or starts the
+    standalone dispatcher there, under its full spelling; None for every other form. Read from the
+    parsed arguments, so an abbreviated option (``--body-f``) is the same form."""
     action = getattr(args, "kanban_action", None)
     if action == "boards":
         sub = getattr(args, "boards_action", None)
@@ -1505,7 +1504,7 @@ def run_slash(rest: str, *, host_paths: bool = True) -> str:
         return f"⚠ /kanban usage error\n{_usage_for_error()}\n{exc}"
 
     if not host_paths and (form := _host_path_form(args)):
-        return f"⛔ /kanban {form} is admin-only here: it names a path on the machine running Hermes."
+        return f"⛔ /kanban {form} is admin-only here: it uses files or processes on the machine running Hermes."
 
     args.host_paths = host_paths
     with contextlib.redirect_stdout(buf_out), contextlib.redirect_stderr(buf_err):
