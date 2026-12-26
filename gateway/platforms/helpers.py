@@ -1120,8 +1120,11 @@ def balance_fences_across_chunks(chunks: list[str]) -> list[str]:
     carry: Optional[str] = None
     for chunk in chunks:
         body = f"{carry}\n{chunk}" if carry is not None else chunk
-        carry = fence_opener_after(chunk, carry)
-        out.append(f"{body}\n{fence_run(carry)}" if carry is not None else body)
+        carry = opener = fence_opener_after(chunk, carry)
+        if i + 1 < len(chunks) and (head := before_trailing_fence_open(body)) is not None and (
+                body[len(head):].strip() == opener):
+            body, opener = head, None  # the next chunk's reopened fence repeats this line exactly
+        out.append(f"{body}\n{fence_run(opener)}" if opener is not None else body)
     return out
 
 
