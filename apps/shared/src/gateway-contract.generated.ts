@@ -3860,7 +3860,7 @@ export interface SessionActiveListParams {
 export interface SessionActiveListResult {
   sessions: SessionActiveItem[]
 }
-/** ``server._session_live_item``. */
+/** ``server._session_live_item`` / ``gateway.session_active_list.active_list``. ``started_at`` is when the session was created; ``turn_started_at`` when its running turn started (null while idle). */
 export interface SessionActiveItem {
   current: boolean
   id: string
@@ -3873,6 +3873,7 @@ export interface SessionActiveItem {
   started_at: number
   status: LiveSessionStatus
   title: string
+  turn_started_at?: number | null
 }
 export type LiveSessionStatus = 'idle' | 'starting' | 'waiting' | 'working' | 'streaming' | 'resuming'
 /** ``session_id`` is the STORED id. */
@@ -5449,6 +5450,7 @@ export interface CanonicalSessionInfo {
   archived?: boolean | null
   started_at?: number | null
   last_active_at?: number | null
+  turn_started_at?: number | null
   yolo?: boolean | null
   approval_mode?: string | null
   api_mode?: string | null
@@ -5823,6 +5825,7 @@ export interface CanonicalSnapshot {
   display_messages?: TranscriptMessage[] | null
   message_count: number
   running: boolean
+  turn_started_at?: number | null
   authority_epoch: number
   replay_epoch: string
   last_sequence: number
@@ -5921,6 +5924,7 @@ export interface CanonicalSnapshotInfo {
   archived?: boolean | null
   started_at?: number | null
   last_active_at?: number | null
+  turn_started_at?: number | null
   yolo?: boolean | null
   approval_mode?: string | null
   api_mode?: string | null

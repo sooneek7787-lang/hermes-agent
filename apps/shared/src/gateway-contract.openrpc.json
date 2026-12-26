@@ -12194,6 +12194,18 @@
             "default": null,
             "title": "Last Active At"
           },
+          "turn_started_at": {
+            "anyOf": [
+              {
+                "type": "number"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "default": null,
+            "title": "Turn Started At"
+          },
           "yolo": {
             "anyOf": [
               {
@@ -12597,6 +12609,18 @@
           "running": {
             "title": "Running",
             "type": "boolean"
+          },
+          "turn_started_at": {
+            "anyOf": [
+              {
+                "type": "number"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "default": null,
+            "title": "Turn Started At"
           },
           "authority_epoch": {
             "title": "Authority Epoch",
@@ -13161,6 +13185,18 @@
             ],
             "default": null,
             "title": "Last Active At"
+          },
+          "turn_started_at": {
+            "anyOf": [
+              {
+                "type": "number"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "default": null,
+            "title": "Turn Started At"
           },
           "yolo": {
             "anyOf": [
@@ -42224,7 +42260,7 @@
       },
       "SessionActiveItem": {
         "additionalProperties": false,
-        "description": "``server._session_live_item``.",
+        "description": "``server._session_live_item`` / ``gateway.session_active_list.active_list``. ``started_at`` is when the\nsession was created; ``turn_started_at`` when its running turn started (null while idle).",
         "properties": {
           "current": {
             "title": "Current",
@@ -42276,6 +42312,18 @@
           "title": {
             "title": "Title",
             "type": "string"
+          },
+          "turn_started_at": {
+            "anyOf": [
+              {
+                "type": "number"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "default": null,
+            "title": "Turn Started At"
           }
         },
         "required": [
