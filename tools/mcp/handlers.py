@@ -28,7 +28,7 @@ from tools.clean_truncation import truncate_middle
 from tools.registry import invalidate_check_fn_cache, registry, tool_error
 from utils.text import strip_unicode_tags, strip_unicode_tags_deep
 from tools.context import capture_thread_callbacks, current_tool_progress
-from tools.mcp.models import _exc_str, _sanitize_error, call_ended_without_result, exact_mcp_identifier, mcp_field
+from tools.mcp.models import _exc_str, _sanitize_error, exact_mcp_identifier, mcp_field
 from tools.mcp import runtime as _loop
 from tools.mcp.models import (
     _AdmissionLapsed, _call_admission, _caller_policy_key, _check_call_admission, _foreign_admission,
@@ -42,7 +42,7 @@ from tools.mcp.errors import (
     _TOOL_CALL_STATUSES, _auth_error_detail, _is_auth_error, _is_session_expired_error, _is_ts_session_gate_error)
 from tools.mcp.errors import liveness_for
 from tools.mcp.lost_reply import LOST_REPLY_MSG, reply_lost
-from tools.mcp.missing_scope import APPROVAL_PENDING_MSG, missing_scope_message
+from tools.mcp.missing_scope import missing_scope_message
 from tools.mcp.policy import (
     RetrySafety,
     _RefusedRetry,
@@ -212,13 +212,11 @@ def _handle_missing_scope(server_name: str, exc: BaseException, _retry_call, op_
     missing = next((r["missing_scope"] for r in rejections.values() if r.get("missing_scope") is not None), None)
     if missing is None or _http_auth_shape(server_name) != "oauth":
         return None
-    if isinstance(exc, TimeoutError):  # still waiting for approval, and an open request is sent again once it comes
-        return tool_error(APPROVAL_PENDING_MSG.format(s=server_name), outcome_uncertain=True, server=server_name)
     srv = _lookup_reconnectable_server(server_name)
     if srv is not None and _is_session_expired_error(exc):  # an approval that was started but not finished
         _loop._signal_reconnect_and_wait(server_name, srv, op_description=f"{op_description} after a scope refusal")
     from tools.mcp.auth.coordinator import get_manager  # health: allow PLC0415 -- the OAuth stack loads on first use
-    message = missing_scope_message(server_name, missing, get_manager().known_scopes(server_name))
+    message = missing_scope_message(server_name, missing, get_manager().granted_scope(server_name))
     return tool_error(message, insufficient_scope=True, server=server_name)
 
 
@@ -797,13 +795,10 @@ async def _tool_call_scope(server, parallel: bool, turn_callbacks: tuple):
                   and server._config.get("transport") != "sse" and not server._sse_fallback
                   and server._elicitation is None and server._sampling is None)
         if not shared:
-            server._pending_call_context = call = contextvars.copy_context()
+            server._pending_call_context = contextvars.copy_context()
             server._pending_call_callbacks = turn_callbacks
             try:
                 yield
-            except BaseException:  # timed out, cancelled or failed: nobody waits for a form it still has open
-                call.run(call_ended_without_result.set, True)
-                raise
             finally:
                 server._pending_call_context = None
                 server._pending_call_callbacks = ()
