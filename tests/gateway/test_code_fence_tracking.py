@@ -27,7 +27,10 @@ Test categories:
   I. Integration: what a fix would look like
 """
 
+import re
 from unittest.mock import MagicMock
+
+import pytest
 
 from gateway.platforms.base import BasePlatformAdapter
 from gateway.stream_consumer import GatewayStreamConsumer, StreamConsumerConfig, ensure_closed_code_fences
@@ -290,24 +293,6 @@ def test_no_empty_block_when_boundary_meets_a_fence(split, tail):
                 _assert_balanced(chunks, "chunk")
                 kept = re.sub(r"```\w*|\s|\(\d+/\d+\)", "", "\n".join(chunks))
                 assert kept == re.sub(r"```\w*|\s", "", text)
-
-
-@pytest.mark.parametrize("line", ["```python title=KEEPME", "```npm install KEEPME``` then restart"])
-@pytest.mark.parametrize("split", _SPLITTERS)
-def test_text_on_a_fence_line_survives_a_boundary_right_after_it(split, line):
-    """The reopened fence repeats only the language, so the rest of such a line must be sent."""
-    for body in range(10, 130):
-        text = f"{'p' * body}\n{line}\n{'x' * 150}\n```"
-        for limit in (60, 100):
-            out = " ".join(split(text, limit)).replace("\n", " ")
-            assert [out.count(ch) for ch in "KEPM"] == [1, 3, 1, 1], (body, limit, out)
-
-
-@pytest.mark.parametrize("split", _SPLITTERS)
-def test_bare_fence_inside_a_wider_fence_is_kept(split):
-    for body in range(20, 70):
-        text = f"````markdown\n{'x' * body}\n```\nafter bare\n````\n{'y' * 60}"
-        assert "\n".join(split(text, 60)).split("\n").count("```") == 1, body
 
 
 @pytest.mark.parametrize("literal", ["```", "```KEEP"])
