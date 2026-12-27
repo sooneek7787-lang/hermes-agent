@@ -34,6 +34,7 @@ if TYPE_CHECKING:
 
 
 from hermes_cli.kanban_constants import DEFAULT_FAILURE_LIMIT
+from hermes_cli.kanban_task_contract import has_task_contract
 
 # Keep a little wall-clock budget for the worker to observe a terminal timeout
 # and make a terminal board call (kanban_block/kanban_complete/kanban_request_review)
@@ -90,6 +91,11 @@ class DispatchResult:
     Code terminal like ``orion-cc``), not a Hermes profile. Expected steady-state
     on multi-lane setups, NOT operator-actionable; tracked apart so health
     telemetry can tell "stuck" from "correctly idle"."""
+    skipped_contract_missing: list[str] = field(default_factory=list)
+    """Ready task ids the task-contract gate routed to ``triage`` this tick: no
+    ``## TASK CONTRACT`` section (OUTPUT + ACCEPTANCE) in the body.
+    Operator-actionable — the specify profile or the orchestrator fleshes out
+    the contract and moves the card back to ``ready``."""
     skipped_per_profile_capped: list[tuple[str, str, int]] = field(default_factory=list)
     """``(task_id, assignee, current_running_count)`` deferred because the
     assignee is at ``kanban.max_in_progress_per_profile``. Picked up on a later
@@ -1712,6 +1718,16 @@ def resolve_max_in_progress(configured: Optional[int]) -> Optional[int]:
     return derive_default_max_in_progress()
 
 
+def task_contract_gate_enabled() -> bool:
+    """Whether the ready-lane task-contract gate is on. Default false: the
+    gate routes contract-less ready cards to ``triage`` instead of spawning
+    them (sysplan gap #2 — broad "explore everything" dispatches burn 8–22 min
+    of worker slot). Operators enable it once orchestration writes a TASK
+    CONTRACT on every dispatch. Config: ``kanban.task_contract_gate``.
+    """
+    return bool(_kanban_config().get("task_contract_gate", False))
+
+
 def _kanban_config() -> dict:
     try:
         from hermes_cli.config import load_config_readonly
@@ -1927,6 +1943,31 @@ def _dispatch_lane_task(
                 _kb._append_event(conn, task_id, "respawn_guarded", {"reason": guard_reason})
         return False
 
+    # Task-contract gate (sysplan gap #2): a ready card without a TASK CONTRACT
+    # section is routed to ``triage`` instead of burning a worker slot on an
+    # open-ended "explore everything" dispatch — the child would not know the
+    # acceptance criteria or the artifact's fallback paths. Ready lane only:
+    # review rows reached ``review`` through the ready lane and were gated
+    # when they entered it. Decomposer children are exempt (lineage event
+    # ``from_decompose_of``): the LLM wrote their brief, and gating them sent
+    # every child back to triage for re-decomposition — an unbounded loop.
+    if lane == "ready" and task_contract_gate_enabled():
+        from hermes_cli.kanban_db import _is_decomposed_child  # local: stdlib-only module, no cycle
+        if not (has_task_contract(_task_body(conn, task_id),
+                                  decomposed_child=_is_decomposed_child(conn, task_id))):
+            result.skipped_contract_missing.append(task_id)
+            if not dry_run:
+                with _kb.write_txn(conn):
+                    _kb._append_event(conn, task_id, "contract_missing", {
+                        "reason": "no TASK CONTRACT section (OUTPUT + ACCEPTANCE) in body",
+                        "template": "_Hermes/Wiki/templates/task-contract",
+                    })
+                    conn.execute(
+                        "UPDATE tasks SET status = 'triage' WHERE id = ? AND status = 'ready'",
+                        (task_id,),
+                    )
+            return False
+
     def _count_spawn(name: str) -> None:
         # Later rows in this tick respect the per-profile cap; subsequent
         # ticks re-query from the DB.
@@ -2085,6 +2126,15 @@ def _lane_rows(conn: sqlite3.Connection, status: str) -> list[sqlite3.Row]:
         f"WHERE status = '{status}' AND claim_lock IS NULL "
         "ORDER BY priority DESC, created_at ASC"
     ).fetchall()
+
+
+def _task_body(conn: sqlite3.Connection, task_id: str) -> Optional[str]:
+    """Body of one task for the contract gate (``_lane_rows`` selects only
+    id/assignee; one indexed read per ready row per tick)."""
+    row = conn.execute(
+        "SELECT body FROM tasks WHERE id = ?", (task_id,)
+    ).fetchone()
+    return row["body"] if row is not None else None
 
 
 def _any_spawnable_review(

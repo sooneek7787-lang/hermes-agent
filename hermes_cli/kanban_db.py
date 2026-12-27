@@ -1800,6 +1800,25 @@ def _append_event(
     )
 
 
+def _is_decomposed_child(conn: sqlite3.Connection, task_id: str) -> bool:
+    """True when the task's ``created`` event carries ``from_decompose_of``
+    lineage - the card was fanned out by the kanban auto-decomposer. Used by
+    the task-contract gate to exempt decomposer children (their brief is the
+    decomposition itself), so gating does not bounce them back to triage for
+    re-decomposition in an unbounded loop."""
+    row = conn.execute(
+        "SELECT payload FROM task_events WHERE task_id = ? AND kind = 'created' "
+        "ORDER BY id LIMIT 1", (task_id,),
+    ).fetchone()
+    if row is None or not row[0]:
+        return False
+    try:
+        payload = json.loads(row[0])
+    except (ValueError, TypeError):
+        return False
+    return isinstance(payload, dict) and bool(payload.get("from_decompose_of"))
+
+
 def _end_run(
     conn: sqlite3.Connection, task_id: str, *, outcome: str, summary: Optional[str] = None,
     error: Optional[str] = None, metadata: Optional[dict] = None, status: Optional[str] = None,
