@@ -329,7 +329,8 @@ def _seed_cron_session(
 
 def _seed_cron_thread_session(
     job: dict, adapter, platform_name: str, chat_id: str, thread_id: str, mirror_text: str,
-    chat_name: Optional[str] = None, is_dm: bool = False, scope_id: Optional[str] = None, user_id: str = "system:cron",
+    chat_name: Optional[str] = None, is_dm: bool = False, scope_id: Optional[str] = None,
+    user_id: str = "system:cron", keep_existing: bool = False,
 ) -> bool:
     """Seed the freshly-opened cron thread's session with the brief (never raises), else the
     user's in-thread reply resolves to a transcript without it. Threads are participant-shared
@@ -345,8 +346,8 @@ def _seed_cron_thread_session(
             job, adapter, platform_name, chat_id, text,
             thread_id=str(thread_id),
             chat_type="dm" if is_dm else _THREAD_REPLY_CHAT_TYPE.get(platform_name.lower(), "thread"),
-            user_id=user_id, user_name="Cron", chat_name=chat_name, scope_id=scope_id,
-            discord_keys_on_thread=True)
+            user_id=user_id, user_name="Cron" if user_id == "system:cron" else None, chat_name=chat_name,
+            scope_id=scope_id, discord_keys_on_thread=True, keep_existing=keep_existing)
         if ok:
             logger.info(
                 "Job '%s': opened continuable thread %s on %s:%s and seeded the brief",
@@ -1534,7 +1535,6 @@ def _seed_live_delivery_sessions(t: _TargetDelivery, delivered_message_id) -> No
                 job, t.runtime_adapter, t.platform_name, t.chat_id, str(delivered_message_id),
                 t.mirror_text, **seed_kwargs)
     elif t.mirror_this_target and t.thread_id and not t.in_channel_surface and not thread_seeded:
-        # Named topic: the mirror only APPENDS, so one with no session yet would lose the brief (#157965).
         named = _origin.named_thread_seed_kwargs(t, seed_kwargs)
         thread_seeded = named is not None and _seed_cron_thread_session(
             job, t.runtime_adapter, t.platform_name, t.chat_id, str(t.thread_id), t.mirror_text, **named)
