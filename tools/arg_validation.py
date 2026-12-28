@@ -102,10 +102,25 @@ def _closed_schema_refusal(entry: Optional[ToolEntry], args: Any) -> Optional[st
                       f"Valid parameters: {valid}.{unwrap}")
 
 
+def hoist_arguments_wrapper(args: Any) -> Any:
+    """Hoist a model-wrapped ``arguments`` payload to the top level.
+
+    A model replaying the wire shape sometimes sends ``{"arguments": {...}}``
+    (observed 27.12, 6x on delegate_task: the gate flagged ``arguments`` as an
+    unknown parameter and the handler saw no tasks). The inner object's keys
+    are merged to the top level in place; top-level keys win a collision.
+    """
+    if isinstance(args, dict) and isinstance(args.get("arguments"), dict):
+        for _k, _v in args.pop("arguments").items():
+            args.setdefault(_k, _v)
+    return args
+
+
 def check_tool_args(entry: Optional[ToolEntry], args: Any) -> tuple[Optional[str], list[str], str]:
     """``(refusal, unknown, valid)`` for one call: *refusal* is the error result to return
     instead of running the handler, *unknown* the argument names the schema does not declare,
     *valid* the declared ones."""
+    hoist_arguments_wrapper(args)
     if (refusal := _closed_schema_refusal(entry, args)) is not None:
         return refusal, [], ""
     if entry is None:
