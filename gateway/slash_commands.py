@@ -16,14 +16,12 @@ import re
 import shlex
 import sys
 import time
-from dataclasses import dataclass
 from datetime import datetime
 from functools import partial
 from pathlib import Path
-from typing import Literal, Optional, Union
+from typing import Optional, Union
 
 from agent.i18n import t
-from gateway.agents_listing import record_bg_run, record_job
 from gateway.chat_mute import any_mutes, clear_chat_mute, event_muted, format_remaining, parse_mute_duration, set_chat_mute
 from gateway.config import HomeChannel, Platform, PlatformConfig, persist_home_channel
 from gateway.platforms.base import BasePlatformAdapter, EphemeralReply, is_schedule_kind
@@ -228,78 +226,47 @@ def _job_selection(args: list[str], *, closed: bool = False) -> Optional[list[in
     return sorted(set(numbers)) if numbers else None
 
 
-@dataclass(frozen=True)
-class _ApproveSelection:
-    """What a typed ``/approve`` names. ``None`` fields were not named; *refusal* is the i18n key of the
-    reply when it names, or could name, both a command and a job card: then nothing is answered."""
-    target: Literal["jobs", "command"] | None = None
-    jobs: list[int] | None = None  # the jobs of a card it keeps
-    commands: list[int] | None = None  # numbers from the list of waiting commands
-    unreadable: str | None = None  # an argument meant as numbers that is none (``1-2``)
-    refusal: str | None = None
+def _approve_selection(session_key: str, args: list[str]) -> tuple[str | None, list[int] | str | None, list[int] | None] | None:
+    """What a typed ``/approve`` names: ``(target, include, numbers)`` with *target* one of
+    ``_ANSWER_TARGETS`` or None, *include* the jobs it keeps (:func:`_job_selection`) and *numbers* the
+    listed commands it picks. None when it names, or could name, both a command and a job card.
 
-
-def _approve_selection(session_key: str, args: list[str]) -> _ApproveSelection:
-    """``/approve 1,3`` (or ``1 3``) means jobs while a card listing or suggesting jobs waits, else commands.
-    A number that a list of commands gave out in this session needs the word ``jobs`` to mean a job."""
+    ``/approve 1,3`` (or ``1 3``) means jobs while a card listing or suggesting jobs waits, else commands."""
     from approval.gate import list_gateway_approvals
     from approval.schedule_card import is_optional_card, names_listed_approval
     cards = list_gateway_approvals(session_key)
     include = _job_selection(args, closed=any(card.get("jobs") for card in cards))
-    if all(word in args for word in _ANSWER_TARGETS):  # one answer, one card
-        return _ApproveSelection(refusal="gateway.approve.choose_card")
-    target = next((word for word in _ANSWER_TARGETS if word in args), None)
+    named = [word for word in _ANSWER_TARGETS if word in args]
+    if len(named) > 1:  # one answer, one card
+        return None
+    target = named[0] if named else None
     if not isinstance(include, list):
-        return _ApproveSelection(target, unreadable=include)
-    job_cards = [card for card in cards if card.get("jobs") or is_optional_card(card)]
-    if target is None and job_cards and names_listed_approval(session_key, include):
-        return _ApproveSelection(refusal="gateway.approve.suggestion_waiting" if len(job_cards) == len(cards)
-                                 else "gateway.approve.choose_card")
-    if target == "jobs" or (target is None and job_cards):
-        return _ApproveSelection("jobs", jobs=include)
-    return _ApproveSelection("command", commands=include)
-
-
-def _request_rows(requests: list[tuple[str, str]]) -> list[str]:
-    """One short line per ``(body, reason)``. A long body keeps its start and its end. Requests that would
-    look the same also show their reason (same body) or the part where they differ, so no number is a guess."""
-    bodies = [body for body, _reason in requests]
-    texts = [f"{body} — {reason}" if reason not in ("", body) and bodies.count(body) > 1 else body
-             for body, reason in requests]
-    rows = [text if len(text) <= 160 else f"{text[:100]} … {text[-57:]}" for text in texts]
-
-    def alike(i: int) -> list[str]:
-        return [other for other, row in zip(texts, rows, strict=True) if row == rows[i] and other != texts[i]]
-
-    parted = []
-    for i, text in enumerate(texts):
-        at = max((len(os.path.commonprefix([text, other])) for other in alike(i)), default=None)
-        row = rows[i] if at is None else f"{text[:100]} … {text[max(at - 20, 0):at + 40]} … {text[-57:]}"
-        parted.append(min(row, text, key=len))
-    rows = parted
-    return [text if alike(i) else rows[i] for i, text in enumerate(texts)]
+        return target, include, None
+    if target is None and any(card.get("jobs") or is_optional_card(card) for card in cards):
+        return None if names_listed_approval(session_key, include) else ("jobs", include, None)
+    return ("jobs", include, None) if target == "jobs" else ("command", None, include)
 
 
 def _choose_command_text(session_key: str, prefix: str) -> str:
     """The reply to an approve that did not say which waiting command it means: a numbered list. Each line
-    is only a reminder of a prompt already shown in full, so it is short (:func:`_request_rows`)."""
+    is only a reminder of a prompt already shown in full, so a long command keeps its start and its end."""
     from approval.schedule_card import number_required_approvals
     from gateway.run import _redact_approval_command
     from gateway.run_turn_runner_approval_text import kind_and_body
-    requests = []
+    lines = []
     waiting = number_required_approvals(session_key)
     if not waiting:  # answered or timed out just now
         return t("gateway.approve.no_pending")
-    for _number, card in waiting:
-        reason = _redact_approval_command(card.get("description") or "")
-        _kind, body = kind_and_body(card, _redact_approval_command(card.get("command", "")), reason)
-        requests.append(("⏎".join(body.strip().splitlines()), "⏎".join(reason.strip().splitlines())))
+    for number, card in waiting:
+        _kind, body = kind_and_body(card, _redact_approval_command(card.get("command", "")),
+                                    _redact_approval_command(card.get("description") or ""))
+        body = " ".join(body.split())
+        lines.append(f"{number}. {body if len(body) <= 160 else f'{body[:100]} … {body[-57:]}'}")
     suggestion = _suggestion_still_waiting(session_key)
-    listed = "\n".join(f"{number}. {row}" for (number, _card), row in zip(waiting, _request_rows(requests), strict=True))
+    listed = "\n".join(lines)
     fence = code_fence(listed)
-    # TextReply: a quoted command nobody approved must not get the files or images it names sent.
-    return TextReply(t("gateway.approve.choose_command", approve=f"{prefix}approve{' command' if suggestion else ''}",
-                       number=waiting[0][0], deny=f"{prefix}deny") + f"\n{fence}\n{listed}\n{fence}{suggestion}")
+    return t("gateway.approve.choose_command", approve=f"{prefix}approve{' command' if suggestion else ''}",
+             number=waiting[0][0], deny=f"{prefix}deny") + f"\n{fence}\n{listed}\n{fence}{suggestion}"
 
 
 def _suggestion_still_waiting(session_key: str) -> str:
@@ -1214,12 +1181,11 @@ class GatewaySlashCommandsMixin(
             note = t("gateway.diff.truncated_note", lines=len(diff_lines))
         return f"```diff\n{diff}{note}\n```"
 
-    def _track_background_task(self, coro) -> asyncio.Task:
+    def _track_background_task(self, coro) -> None:
         """Fire-and-forget *coro*, keeping a strong ref in ``_background_tasks`` until it finishes."""
         task = asyncio.create_task(coro)
         self._background_tasks.add(task)
         task.add_done_callback(self._background_tasks.discard)
-        return task
 
     async def _handle_background_command(self, event: MessageEvent) -> str:
         """Handle /bg <prompt> — run a prompt in a background thread with its own session; the
@@ -1228,11 +1194,10 @@ class GatewaySlashCommandsMixin(
         if not prompt:
             return t("gateway.background.usage")
         task_id = f"bg_{datetime.now().strftime('%H%M%S')}_{os.urandom(3).hex()}"
-        task = self._track_background_task(self._run_background_task(
+        self._track_background_task(self._run_background_task(
             prompt, event.source, task_id, event_message_id=self._reply_anchor_for_event(event),
             # Forward image/audio attachments so the background agent can see them.
             media_urls=list(event.media_urls or []), media_types=list(event.media_types or [])))
-        record_bg_run(self, task, task_id, self._session_key_for_source(event.source))  # ty: ignore[missing-attribute]  # GatewayRunner mixin
         return t("gateway.background.started", preview=_preview(prompt), task_id=task_id)
 
     async def _handle_btw_command(self, event: MessageEvent) -> str:
@@ -1286,8 +1251,7 @@ class GatewaySlashCommandsMixin(
             if adapter is not None:
                 await adapter.send(source.chat_id, reply, metadata=_thread_metadata)
 
-        task = self._track_background_task(_run_side_question())
-        record_job(task, session_entry.session_key)
+        self._track_background_task(_run_side_question())
         return t("gateway.btw.started", preview=preview)
 
     async def _handle_memory_command(self, event: MessageEvent) -> str:
@@ -1682,19 +1646,19 @@ class GatewaySlashCommandsMixin(
         # Job numbers or ``jobs`` answer the job suggestion; anything else a required approval first.
         session_key = self._session_key_for_source(event.source)  # ty: ignore[missing-attribute]  # GatewayRunner mixin
         selection = _approve_selection(session_key, args)
-        if selection.refusal:
-            return t(selection.refusal)
-        include = selection.jobs
+        if selection is None:
+            return t("gateway.approve.choose_card")
+        target, include, numbers = selection
         session_key, stale, request_ids = self._blocking_approval_or_stale(
             event, "gateway.approval_expired", "gateway.approve.no_pending", resolve_all="all" in args,
-            target=selection.target, numbers=selection.commands)
+            target=target, numbers=numbers)
         if stale:
             return stale
         choices = {_APPROVE_CHOICE_BY_ARG[a] for a in args if a in _APPROVE_CHOICE_BY_ARG}
         choice = "always" if "always" in choices else "session" if "session" in choices else "once"
         cards = pending_gateway_approvals(session_key, request_ids)
-        if selection.unreadable or (include is not None and "all" in args):  # nothing is answered
-            return t("gateway.approve.no_such_jobs", numbers=selection.unreadable or " ".join(args))
+        if isinstance(include, str) or (include is not None and "all" in args):  # nothing is answered
+            return t("gateway.approve.no_such_jobs", numbers=include if isinstance(include, str) else " ".join(args))
         if include is not None:
             job_cards = [card for card in cards if card.get("jobs")]  # one card: numbers never go with "all"
             total = len(job_cards[0]["jobs"]) if job_cards else 0
