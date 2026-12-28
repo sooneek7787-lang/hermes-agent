@@ -3,7 +3,6 @@ from __future__ import annotations
 
 import asyncio
 import dataclasses
-import json
 import logging
 import queue
 import re
@@ -35,16 +34,6 @@ logger = logging.getLogger("gateway.run")
 def _latest_only(ctx) -> bool:
     """``tool_progress_grouping: latest``: one bubble showing the current action without its arguments."""
     return getattr(ctx, "progress_grouping", None) == "latest"
-
-
-class _ToolAction(str):
-    """A ``latest`` queue entry that the next tool action replaces. Hints and thinking text stay plain strings."""
-
-
-def _unshown_lines(st, lines: list, *, actions: bool) -> list:
-    """``latest``: the text among *lines* that no message shows yet, and its tool action only with *actions*."""
-    shown = (st.shown or (None, ""))[1]
-    return [line for line in lines if (actions if isinstance(line, _ToolAction) else line not in shown)]
 
 
 def _append_progress_repeat_count(message: str, occurrences: int) -> str:
@@ -191,17 +180,6 @@ def publish_worker_tool_event(authority, session_id, generation, frame) -> bool:
     return True
 
 
-def tool_log_line(ts: str, tool_name: str, preview: str | None) -> str:
-    """One ``tool_progress: log`` line: ``<ts>  <tool>: "<preview>"``.
-
-    The preview is JSON-encoded so an embedded ``"`` (a nested shell command, a Windows
-    path) cannot break the log's column structure, and a tool that has no preview (no
-    ``prepare_tool_preview`` branch: skill_manage, todo, memory) gets no dangling ``:``.
-    """
-    line = f"{ts}  {tool_name}"
-    return f"{line}: {json.dumps(preview, ensure_ascii=False)}" if preview else line
-
-
 class GatewayTurnProgressMixin:
 
     def _skip_discord_voice_consult_text_progress(self) -> bool:
@@ -271,7 +249,8 @@ class GatewayTurnProgressMixin:
         # the progress_queue guard because log mode runs without a chat progress queue.
         if ctx.log_queue is not None and event_type == "tool.started" and tool_name and tool_name != "_thinking":
             ts = datetime.now().strftime("%Y-%m-%d %H:%M:%S")
-            ctx.log_queue.put(tool_log_line(ts, tool_name, preview))
+            preview_str = f' "{preview}"' if preview else ""
+            ctx.log_queue.put(f"{ts}  {tool_name}:{preview_str}".rstrip())
         if not ctx.progress_queue or not ctx._run_still_current():
             return
         # Live Discord supervisor consult: don't dump progress bubbles into the bound text
@@ -453,7 +432,7 @@ class GatewayTurnProgressMixin:
             if native:
                 sc.on_tool_progress(msg, replace=True)
             else:
-                ctx.progress_queue.put(_ToolAction(msg))
+                ctx.progress_queue.put(msg)
             return
         if msg == ctx.last_progress_msg[0]:
             ctx.repeat_count[0] += 1
@@ -501,9 +480,8 @@ class GatewayTurnProgressMixin:
                       "complete": t("gateway.progress.task_status_complete"),
                       "error": t("gateway.progress.task_status_error")}
             tasks = self.visible_tasks()
-            if self.latest_only:  # the newest running action (else the newest), without its preview
-                running = [task for task in tasks if task["status"] == "in_progress"] or tasks
-                tasks = [{**task, "title": task["title"].partition(" - ")[0]} for task in running[-1:]]
+            if self.latest_only:  # the newest action, without its preview
+                tasks = [{**task, "title": task["title"].partition(" - ")[0]} for task in tasks[-1:]]
             lines = [t("gateway.progress.task_line", title=task["title"], status=labels.get(task["status"], task["status"]))
                      for task in tasks]
             return t("gateway.progress.task_card_title") + "\n" + "\n".join(lines)
@@ -558,13 +536,9 @@ class GatewayTurnProgressMixin:
                 )
                 st.publication_suppressed = True
                 return
-            if st.latest_only:
-                return  # never a second message: the next event tries this one again
         result = await self._send_progress_text(st, text)
         if getattr(result, "success", False) and getattr(result, "message_id", None):
             st.fallback_msg_id = str(result.message_id)
-        elif getattr(result, "success", False) and st.latest_only:
-            st.publication_suppressed = True  # nothing to edit
 
     async def _task_card_publish(self, st) -> None:
         ctx = self._ctx
@@ -896,11 +870,7 @@ class GatewayTurnProgressMixin:
         """Content bubble landed — close the tool-progress bubble so the next tool starts fresh
         below it; else tool edits hit the ORIGINAL message above (out of order)."""
         carried: list = []
-        # latest: what is still held back belongs below the content, not on the message above.
-        if _latest_only(self._ctx):  # ty: ignore[missing-attribute]
-            carried = _unshown_lines(st, st.progress_lines, actions=st.flood_pending)
-            st.flood_pending = bool(carried)
-        elif st.flood_pending and st.can_edit and st.progress_msg_id is not None and st.progress_lines:
+        if st.flood_pending and st.can_edit and st.progress_msg_id is not None and st.progress_lines:
             # The window kept the overflow roll from running, so the bubble may hold more than one
             # message: owe the closed bubble one cap-sized edit and carry the rest into the next
             # bubble, where the roll sends it and stops at a flood refusal. A whole-buffer edit makes
@@ -922,8 +892,8 @@ class GatewayTurnProgressMixin:
                 return base_msg
             st.progress_lines[-1] = _append_progress_repeat_count(base_msg, count + 1)
             return st.progress_lines[-1]
-        if isinstance(raw, _ToolAction):
-            st.progress_lines = [line for line in st.progress_lines if not isinstance(line, _ToolAction)]
+        if _latest_only(self._ctx):  # ty: ignore[missing-attribute]
+            st.progress_lines.clear()
         st.progress_lines.append(raw)
         return raw
 
@@ -940,8 +910,6 @@ class GatewayTurnProgressMixin:
             return  # edits failed: no message per tool instead
         ctx = self._ctx  # ty: ignore[missing-attribute]
         lines = [] if st.held_line is None else [st.held_line]
-        if _latest_only(ctx):
-            lines = list(st.progress_lines)  # it includes the held line
         with suppress(queue.Empty):
             while True:
                 raw = ctx.progress_queue.get_nowait()
@@ -955,8 +923,6 @@ class GatewayTurnProgressMixin:
                     lines.append(line)
         if not lines and st.flood_pending:
             lines = st.progress_lines[-1:]  # refused by flood control earlier and still owed
-        if _latest_only(ctx):
-            lines = _unshown_lines(st, lines, actions=False)
         with suppress(Exception):
             if not lines or _in_flood_window(st) or await self._owed_tail_blocks(st):
                 return
@@ -978,9 +944,8 @@ class GatewayTurnProgressMixin:
                 if self._is_reset_marker(raw):
                     # Content-bubble marker during drain: close the current progress bubble
                     # and start a fresh one for tool lines that arrived after.
-                    if not _latest_only(ctx):
-                        await self._roll_progress_overflow_if_needed(st)
-                        await self._flush_progress_edit(st)
+                    await self._roll_progress_overflow_if_needed(st)
+                    await self._flush_progress_edit(st)
                     self._reset_progress_bubble(st)
                 else:
                     self._progress_absorb(st, raw)
@@ -988,13 +953,7 @@ class GatewayTurnProgressMixin:
         # Final edit with all remaining tools (only if editing works)
         if st.can_edit and st.progress_lines and st.progress_msg_id:
             await self._roll_progress_overflow_if_needed(st)
-        if not _latest_only(ctx):
-            await self._flush_progress_edit(st)
-        elif st.progress_msg_id:
-            with suppress(Exception):  # a refused edit still sends the text that is not a tool action
-                await self._progress_send_or_edit(st, "")
-        else:
-            await self._flush_unsent_lines(st)
+        await self._flush_progress_edit(st)
 
     async def _progress_restore_typing(self, st) -> None:
         ctx = self._ctx
@@ -1040,17 +999,13 @@ class GatewayTurnProgressMixin:
                 return False
             st.can_edit = False
             if _latest_only(ctx):
-                return await self._progress_send_or_edit(st, msg)
+                return True
             result = await self._send_progress_text(st, msg)
             if not self._settle_partial_progress(st, result, []):
                 _settle_progress_send(st, result)
             return True
-        if not st.can_edit and _latest_only(ctx):  # without edits only text that is not a tool action goes out
-            st.progress_lines = _unshown_lines(st, st.progress_lines, actions=False)
-            msg = self._progress_text(st.progress_lines)
-            if not msg:
-                st.flood_pending = False
-                return True
+        if not st.can_edit and _latest_only(ctx):
+            return True
         # First tool: send all accumulated text as a new message; editing unsupported: just this line.
         result = await self._send_progress_text(st, "\n".join(st.progress_lines) if st.can_edit else msg)
         if self._settle_partial_progress(st, result, []):
@@ -1061,10 +1016,6 @@ class GatewayTurnProgressMixin:
         if result.success and result.message_id:
             st.progress_msg_id = result.message_id
             st.owed_fresh, st.owed_send_failures = False, 0
-        elif result.success and _latest_only(ctx):
-            st.can_edit = False  # nothing to edit: no further tool action in this turn
-        if _latest_only(ctx) and not st.can_edit and not st.flood_pending:
-            st.progress_lines = []  # sent, or failed in a way that may have landed: never repeated
         return True
 
     async def _deliver_flood_pending_progress(self, st) -> bool:
@@ -1149,9 +1100,6 @@ class GatewayTurnProgressMixin:
                     self._reset_progress_bubble(st)
                     continue
                 msg = self._progress_absorb(st, raw)
-                if _latest_only(ctx) and not ctx.progress_queue.empty():
-                    st.flood_pending = True  # first take what is queued: a newer action, or text it belongs below
-                    continue
                 if not await self._roll_progress_overflow_if_needed(st):
                     # Throttle edits: batch rapid tool updates into fewer API calls (grammY pattern:
                     # proactively rate-limit rather than react to 429s). Loop back to drain further
