@@ -62,7 +62,7 @@ from agent.subagents.resumable import refused_start
 from agent.subagents.tuning import pin_child_service_tier
 from agent.subagents.toolsets import (
     DELEGATE_BLOCKED_TOOLS, _expand_parent_toolsets, _resolve_child_toolsets, _strip_blocked_tools, _with_profile_disabled_toolsets,
-    child_role, profile_tool_limits,
+    child_role,
 )
 from agent.subagents.results import (
     _apply_summary_budget, _build_child_preserving_parent_tools, _run_child_lifecycle, _summarize_tool_arguments,

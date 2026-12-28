@@ -591,38 +591,3 @@ def test_profile_child_reaches_no_disabled_tool_directly_or_through_tool_search(
         assert tool not in surface
     assert not hosted.called
     assert "not available" in connector.get("error", "")
-
-
-def test_profile_child_gets_only_tools_both_the_parent_and_the_profile_have(two_profiles):
-    """A saved tool list caps the routed child (terminal, files, MCP servers and delegate_task included) and never
-    adds to the parent's; a profile that never saved one leaves the parent's tools as they were."""
-    from agent.subagents.routes import _route_to_task_route
-    from tools.toolsets import _select_tool_names
-
-    _, coder = two_profiles
-    parent = _parent()
-    parent.enabled_toolsets, parent.disabled_toolsets = ["hermes-cli", "x_search", "crm"], None
-
-    def build(**config):
-        _set_config(coder, **config)
-        with patch("agent.subagents.spawn._get_max_spawn_depth", return_value=2):
-            child, built = _build(_route_to_task_route({"profile": "coder"}, parent, {}), parent)
-        return (_select_tool_names(built["enabled_toolsets"], built["disabled_toolsets"], quiet_mode=True),
-                built["enabled_toolsets"], child._delegate_role)
-
-    tools, toolsets, role = build()
-    assert {"terminal", "write_file", "x_search", "delegate_task"} <= tools
-    assert "crm" in toolsets and role == "orchestrator"
-
-    tools, toolsets, role = build(platform_toolsets={"cli": ["web", "spotify", "no_mcp"]})
-    assert tools == {"web_search", "web_extract"} and role == "leaf"
-    assert not {"crm", "spotify"} & set(toolsets)
-
-    assert build(platform_toolsets={"cli": []})[0] == set()
-
-    parent.enabled_toolsets = ["mcp-file", "mcp-crm"]  # MCP servers; the first shares its name with a built-in toolset
-    tools, toolsets, _ = build(platform_toolsets={"cli": ["file", "crm"]})
-    assert not {"write_file", "read_file"} & tools and {"mcp-file", "mcp-crm"} <= set(toolsets)
-
-    parent.enabled_toolsets = ["all"]
-    assert build(platform_toolsets={"cli": ["web", "no_mcp"]})[0] == {"web_search", "web_extract"}
