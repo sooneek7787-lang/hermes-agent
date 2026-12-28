@@ -594,10 +594,13 @@ class PluginHost:
         except PluginHostUnavailable as exc:
             raise PluginHostUnavailable(self._exit_reason()) from exc
 
-    def _release(self, generation: int, ref: int) -> None:
-        """Finalizer of an object proxy (any thread, GC time): queue only; sent with the next call."""
+    def _release(self, generation: int, ref: int, collected: bool = True) -> None:
+        """Finalizer of an object proxy (any thread, GC time): queue only (see ``_send_releases``). Not *collected*:
+        Hermes is done with the object, which someone may still call until its plugin's load is unloaded."""
         if generation == self._generation:
-            self._releases.append(ref)
+            self._releases.append((ref, collected))
+            if (wake := self._wake) is not None:
+                wake.put(None)
 
     def invoke(self, ref: int, args: tuple, kwargs: dict, *, generation: Optional[int] = None,
                returns: Optional[type] = None) -> Any:
@@ -964,6 +967,19 @@ class _ObjectSlot:
                 self.track(proxy)
         return self.ref, self.generation
 
+    def let_go(self) -> None:
+        self._host._release(self.generation, self.ref, collected=False)
+
+    def retired(self) -> bool:
+        """The plugin was reloaded, disabled or removed since it made this object, or its host process ended. Not
+        while that reload is still running: there is no replacement yet."""
+        if self.owner is None or self._reload is not None:
+            return False
+        if self.generation != self._host._generation or not self._host.alive:
+            return True
+        plugin, load = self.owner
+        return self._host._loads.get(plugin) != load and not self._host.reloading()
+
 
 class _StrongRef:
     """A strong reference with :class:`weakref.ref`'s call shape, for callables that cannot be
@@ -1020,6 +1036,19 @@ def is_hosted_object(obj: Any) -> bool:
     host``): its methods run there and anything they return that is not plain data arrives as an
     :class:`Opaque` placeholder."""
     return "__hermes_plugin_host_ref__" in vars(type(obj))
+
+
+def is_retired_object(obj: Any) -> bool:
+    """``obj`` is a hosted object its plugin no longer stands behind (:meth:`_ObjectSlot.retired`): whoever
+    keeps one asks the plugin's current provider for a new one."""
+    return is_hosted_object(obj) and type(obj).__hermes_plugin_host_ref__.retired()
+
+
+def let_go_of_object(obj: Any) -> None:
+    """Hermes is done with *obj*: from now on it does not keep its load, and that load's services, past an
+    unload. Until then a reply still being written can go out through it."""
+    if is_hosted_object(obj):
+        type(obj).__hermes_plugin_host_ref__.let_go()
 
 
 def _run_on_gateway_loop(coro: Any) -> Any:

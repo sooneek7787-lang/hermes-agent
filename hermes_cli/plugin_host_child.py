@@ -703,12 +703,39 @@ class HostRuntime:
             return {"__missing__": name}
         return self._encode_result(self.owners.get(int(params["ref"]), ""), getattr(obj, name))
 
-    def op_release(self, params: dict[str, Any]) -> None:
-        """Drop objects whose Hermes-side proxies were garbage-collected."""
+    def op_release(self, params: dict[str, Any]) -> list[tuple[str, Optional[int]]]:
+        """Drop objects whose Hermes-side proxies were garbage-collected; the unloaded loads that ended with them.
+        One Hermes only let go of stays until its load is unloaded: an owner without a load marks it."""
         with self._lock:
-            for ref in params.get("refs") or ():
-                self.refs.pop(int(ref), None)
-                self.owners.pop(int(ref), None)
+            for ref, collected in params.get("refs") or ():
+                owner = self.owners.pop(ref, None)
+                if collected or owner in self.retired:
+                    self.refs.pop(ref, None)
+                elif owner is not None:
+                    self.owners[ref] = (owner[0], None)
+        return self._end_released_loads()
+
+    def op_drop_stopped(self, _params: dict[str, Any]) -> list[tuple[str, Optional[int]]]:
+        """A plugin that did not come back after its unload is disabled or removed: only a sandbox, whose command
+        may still run, and a chat transport, which is about to be disconnected, stay usable."""
+        with self._lock:
+            for ref, owner in list(self.owners.items()):
+                if owner in self.retired and owner[0] not in self.loads and (
+                        (base := _provider_base(self.refs[ref])) is None
+                        or base.__name__ not in {"HostSandbox", "PlatformAdapter"}):
+                    del self.refs[ref], self.owners[ref]
+        return self._end_released_loads()
+
+    def _end_released_loads(self) -> list[tuple[str, Optional[int]]]:
+        """End each unloaded load Hermes holds no object of any more: from here its services refuse."""
+        with self._lock:
+            held = {owner for ref, owner in self.owners.items()
+                    if owner in self.retired and _outlives_unload(self.refs[ref])}
+            ended = {owner: self.retired.pop(owner) for owner in list(self.retired) if owner not in held}
+        for callbacks in ended.values():
+            for callback in callbacks:
+                callback()
+        return list(ended)
 
     def op_config_schema(self, params: dict[str, Any]) -> Any:
         """A memory provider's ``config_schema.py`` ``CONFIG_SCHEMA`` (user code: it runs here)."""
@@ -736,7 +763,10 @@ class HostRuntime:
             except Exception as exc:
                 errors.append(f"{type(exc).__name__}: {exc}")
         with self._lock:
-            for ref in [r for r, owner in self.owners.items() if owner == plugin_key]:
+            # An object, and the services it was handed, stay until Hermes drops its proxy (``op_release``): a
+            # command finishes through its sandbox, a chat stays connected. Nothing holds a callable.
+            for ref in [r for r, owner in self.owners.items()
+                        if owner[0] == plugin_key and (owner[1] is None or not _outlives_unload(self.refs[r]))]:
                 self.refs.pop(ref, None)
                 self.owners.pop(ref, None)
             # A load without a current entry counts as abandoned anyway.
