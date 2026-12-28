@@ -86,24 +86,6 @@ def _blocked_toolsets_for_role(role: str) -> list[str]:
         name for name, defn in TOOLSETS.items() if defn.get("tools") and set(defn.get("tools", ())).issubset(blocked_names)
     )
 
-def _expand_wildcards(toolsets: list[str]) -> list[str]:
-    """``all``/``*`` as the toolsets they stand for (the rule of ``resolve_toolset``)."""
-    if not {"all", "*"} & set(toolsets):
-        return toolsets
-    named = [name for name in toolsets if name not in {"all", "*"}]
-    return list(dict.fromkeys(named + [name for name in get_toolset_names() if name not in TOOLSET_SESSION_PLATFORMS]))
-
-
-def _other_mcp_spelling(name: str) -> Optional[str]:
-    """The other name that selects nothing beyond *name*'s MCP server, if there is one. A server may share its bare
-    name with a built-in or plugin toolset: ``file`` then covers ``mcp-file``, but never the reverse."""
-    plugin_toolsets = _get_plugin_toolset_names()
-    if not name.startswith("mcp-"):
-        return None if name in plugin_toolsets else f"mcp-{name}"
-    bare = name.removeprefix("mcp-")
-    return None if bare in plugin_toolsets or get_toolset(bare, include_registry=False) else bare
-
-
 @dataclass(frozen=True)
 class ProfileToolLimits:
     """What a routed profile's own config lets its child use. ``toolsets`` is None when the profile never saved a
@@ -117,16 +99,17 @@ class ProfileToolLimits:
         return "delegation" not in self.disabled and (self.toolsets is None or "delegation" in self.toolsets)
 
     def narrow(self, child_toolsets: list[str]) -> list[str]:
-        """The part of *child_toolsets* the profile has too, whichever side holds the wider bundle."""
+        """The part of *child_toolsets* the profile has too, whichever side holds the wider bundle. An MCP server
+        counts under its bare name and its ``mcp-`` name alike."""
         if self.toolsets is None:
             return child_toolsets
 
         def covered_by(toolsets: list[str]) -> set[str]:
             return _expand_parent_toolsets(set(toolsets)) | {
-                other for name in toolsets if (other := _other_mcp_spelling(name))}
-        child, profile = _expand_wildcards(child_toolsets), _expand_wildcards(self.toolsets)
-        profile_has, child_has = covered_by(profile), covered_by(child)
-        return list(dict.fromkeys([t for t in child if t in profile_has] + [t for t in profile if t in child_has]))
+                alias for name in toolsets for alias in (f"mcp-{name}", name.removeprefix("mcp-"))}
+        profile_has, child_has = covered_by(self.toolsets), covered_by(child_toolsets)
+        return list(dict.fromkeys([t for t in child_toolsets if t in profile_has]
+                                  + [t for t in self.toolsets if t in child_has]))
 
 
 def profile_tool_limits() -> ProfileToolLimits:
@@ -199,18 +182,6 @@ def _resolve_child_toolsets(
                       + _blocked_toolsets_for_role(effective_role) + ["kanban"])
     )
     return child_toolsets, child_disabled_toolsets
-
-
-def _with_profile_disabled_toolsets(disabled_toolsets: list[str]) -> list[str]:
-    """*disabled_toolsets* plus the bound profile's own ``agent.disabled_toolsets``. Called inside a profile
-    route's scope: the parent's grant caps the child, and the routed profile still turns off what it turns off
-    (the tool list, the tool_search catalog and connectors all subtract the child's ``disabled_toolsets``)."""
-    from agent.skill_utils import parse_config_string_list
-    from hermes_cli.config import load_config_readonly
-
-    agent_cfg = load_config_readonly().get("agent")
-    profile_disabled = parse_config_string_list(agent_cfg.get("disabled_toolsets")) if isinstance(agent_cfg, dict) else []
-    return list(dict.fromkeys([*disabled_toolsets, *profile_disabled]))
 
 
 def child_role(tool_list: Optional[list[str]], *, orchestrator_enabled: bool, child_depth: int, max_spawn: int) -> str:
