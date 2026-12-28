@@ -1101,6 +1101,64 @@ def delete_custom_endpoint(endpoint_id: str, profile: Optional[str] = None):
         return response
 
 
+def _saved_custom_endpoint_entry(cfg: dict[str, Any], endpoint_id: str) -> tuple[Any, Optional[dict[str, Any]]]:
+    """The ``(stored_key, entry)`` a Settings row id names: ``providers``, then a legacy
+    ``custom_providers`` row, then the bare ``provider: custom`` main slot (the ``custom`` row)."""
+    stored_key, entry = _resolve_custom_endpoint_entry(cfg.get("providers"), endpoint_id)
+    if entry is not None:
+        return stored_key, entry
+    slug = _custom_endpoint_id(endpoint_id)
+    for item in get_compatible_custom_providers(cfg):
+        if not item.get("provider_key") and _custom_endpoint_id(item.get("name", "")) == slug:
+            return None, item
+    model_cfg = cfg.get("model")
+    if (endpoint_id == "custom" and isinstance(model_cfg, dict)
+            and str(model_cfg.get("provider") or "").strip().lower() == "custom"
+            and any(str(model_cfg.get(f) or "").strip() for f in ENDPOINT_ADDRESS_FIELDS)):
+        return None, model_cfg
+    return None, None
+
+
+def _resolve_saved_custom_endpoint_key(endpoint_id: str, base_url: str) -> tuple[str, str]:
+    """``(key, source)`` for a Test on a saved endpoint whose key field is blank.
+
+    The key is the one the runtime would send, picked by the runtime's own probe helpers (the pool
+    owning the endpoint first), but only to the origin it was saved for: the boundary
+    ``_drop_credentials_on_origin_move`` enforces on Save. ``source`` names why no key went out
+    (``"moved"`` / ``"none"``) so a 401 is reported as what it is.
+    """
+    from hermes_cli import runtime_provider as rp
+    from hermes_cli.runtime_provider_custom import _named_entry_probe_key, main_endpoint_key_for
+    from utils import same_base_url_origin
+
+    cfg = load_config()
+    stored_key, entry = _saved_custom_endpoint_entry(cfg, endpoint_id)
+    if not isinstance(entry, dict):
+        return "", "none"
+    saved_url = next((url for url in (str(entry.get(f) or "").strip() for f in ENDPOINT_ADDRESS_FIELDS) if url), "")
+    if not saved_url:
+        return "", "none"
+    if entry is cfg.get("model"):
+        key = main_endpoint_key_for(entry, saved_url)
+    else:
+        key = _named_entry_probe_key(rp, {**entry, "provider_key": stored_key or entry.get("provider_key")}, saved_url)
+    if not key or _ENV_REF_RE.fullmatch(key):
+        return "", "none"
+    if not same_base_url_origin(saved_url, base_url):
+        return "", "moved"
+    return key, "saved"
+
+
+# What a 401/403 means depends on which key (if any) the probe sent.
+_KEY_REJECTED_MESSAGES = {
+    "typed": "The endpoint rejected the API key.",
+    "saved": "The endpoint rejected the API key saved for this endpoint.",
+    "moved": ("The endpoint needs an API key. The key saved for this endpoint is for a different "
+              "address, so it was not sent here: enter the key for this address."),
+    "none": "The endpoint needs an API key and none was sent: enter one.",
+}
+
+
 @router.post("/api/providers/custom-endpoints/validate")
 async def validate_custom_endpoint(body: CustomEndpointUpdate):
     """Probe a custom endpoint by calling its OpenAI-compatible /models URL."""
