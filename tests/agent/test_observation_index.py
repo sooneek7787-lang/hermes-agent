@@ -243,7 +243,7 @@ def test_session_start_part_uses_agent_db_override(tmp_path):
 
 def test_context_compressor_session_end_records_observations(db_path, monkeypatch):
     """The real session-boundary wiring: on_session_end records the transcript's observations."""
-    from agent import context_compressor as cc_module
+    from agent.compaction import context_compressor as cc_module
     from agent import observation_index
 
     monkeypatch.setattr(observation_index, "default_db_path", lambda: db_path)
