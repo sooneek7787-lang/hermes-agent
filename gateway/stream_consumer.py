@@ -334,10 +334,12 @@ class GatewayStreamConsumer(StreamTransportMixin, StreamFallbackMixin, StreamThi
         self._stream_ledger += text
 
     def _extend_shown_text(self, final_raw: str) -> str:
-        """The turn's final as a prefix-stable bubble can show it. The final is only the text after the last tool
-        or redirect; what the bubble shows before it stays in front. A final that does not continue the shown
-        text is returned as it is (``_send_or_edit`` then closes the bubble and sends it alone)."""
-        if not self._native_prefix_stable() or _is_intentional_silence_response(self._clean_for_display(final_raw)):
+        """The turn's final as a prefix-stable bubble can show it: behind the text shown before the last tool. It
+        continues the bubble when it starts with the text after that tool, or when the shown text already ends in
+        exactly this paragraph (a redirect's fresh answer, an earlier answer reused after a silent tool). Any other
+        final is returned as it is: ``_native_push`` closes the bubble as shown and the gateway sends the final."""
+        final = self._clean_for_display(final_raw).strip()
+        if not self._native_prefix_stable() or _is_intentional_silence_response(final):
             return final_raw
         text, start = self._accumulated, self._native_segment_start
         for at in (start, *(m.end() for m in re.finditer(r"\n\n", text) if m.end() > start)):
