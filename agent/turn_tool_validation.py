@@ -9,6 +9,7 @@ error results (never a user message), and the exits close any open tool-result t
 
 from __future__ import annotations
 
+import contextlib
 import json
 import logging
 import uuid
@@ -308,6 +309,12 @@ def _recover_invalid_json_args(
         return _invalid_json_error(err)
 
     _append_tool_error_results(messages, tool_calls, _json_error_result)
+    # Recovery boundary: the model saw error results, so any cached tool
+    # result from before the broken round may be re-delivered stale (the
+    # replayed-call check would otherwise let a duplicate valid call skip
+    # dispatch entirely).
+    with contextlib.suppress(Exception):
+        agent._tool_result_cache = None
     return "continue", None
 
 

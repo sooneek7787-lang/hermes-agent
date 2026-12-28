@@ -856,6 +856,10 @@ def _reset_read_dedup_caches(task_id: str, *, session_id: str = "", agent: Any =
     if agent is not None:
         with contextlib.suppress(Exception):
             agent._tool_guardrails.release_dropped_result(messages)
+        # The compaction boundary may have dropped the result a cached entry replays;
+        # a stale replay would re-stub a re-read that must deliver the body (#84857).
+        with contextlib.suppress(Exception):
+            agent._tool_result_cache = None
     with contextlib.suppress(Exception):
         from tools.builtin.files.tracking import reset_file_dedup
         reset_file_dedup(task_id)
