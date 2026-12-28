@@ -1084,6 +1084,7 @@ class GoogleChatAdapter(BasePlatformAdapter):
 
         media_urls: list[str] = []
         media_types: list[str] = []
+        undelivered: list[str] = []
         message_type = MessageType.TEXT
         # The fetch spends the bot's credentials and disk on a sender-chosen file: only the gateway's explicit
         # True permits it. The message still dispatches so the runner applies denial/pairing.
@@ -1098,6 +1099,8 @@ class GoogleChatAdapter(BasePlatformAdapter):
                 logger.error("[GoogleChat] attachment download failed: %s", _exc_text(exc), exc_info=not _proxy_error(exc))
                 continue
             if not local_path:
+                # Never a silent drop: the agent would answer as if no file had been sent.
+                undelivered.append(undelivered_attachment_note(att))
                 continue
             media_urls.append(local_path)
             media_types.append(mime or "application/octet-stream")
@@ -1115,7 +1118,8 @@ class GoogleChatAdapter(BasePlatformAdapter):
         )
         return MessageEvent(
             text=text, message_type=message_type, source=source, raw_message=msg, message_id=msg.get("name") or None,
-            media_urls=media_urls, media_types=media_types, **_quoted_reply_context(msg),
+            media_urls=media_urls, media_types=media_types,
+            attachment_note="\n\n".join(undelivered) or None, **_quoted_reply_context(msg),
         )
 
     async def _download_attachment(self, attachment: dict[str, Any]) -> tuple[Optional[str], Optional[str]]:
