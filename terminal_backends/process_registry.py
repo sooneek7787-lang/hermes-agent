@@ -1144,7 +1144,8 @@ class ProcessRegistry(ProcessTerminationMixin, ProcessCheckpointMixin, ProcessOu
             # failed, so a waiter never parks forever). A duplicate leaves the event to it.
             if was_running or not session._finish_claimed:
                 session._completion_event.set()
-        session.env_ref = None  # a sandbox nobody else holds closes now (``retire_env``)
+        from terminal_backends.lifecycle import close_finished_retired_envs  # health: allow PLC0415 -- lifecycle reads this registry
+        close_finished_retired_envs()
         return was_running
 
     def arm_completion_notice(self, session: ProcessSession) -> None:
