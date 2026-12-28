@@ -35,6 +35,47 @@ def _seeded_source(store):
     return store.get_or_create_session.call_args[0][0]
 
 
+def _deliver_with_topic(job, topic_id, platform=Platform.TELEGRAM, extra=None, scope=None, per_user=False):
+    store = MagicMock()
+    store.peek_session_id.return_value = None  # the thread has no conversation yet
+    adapter = AsyncMock()
+    adapter._session_store = store
+    if scope is not None:
+        adapter.scope_id_for_chat = MagicMock(return_value=scope)
+    adapter.create_handoff_thread = AsyncMock(return_value=topic_id)
+    adapter.send.return_value = MagicMock(
+        success=True, message_id="msg_1", raw_response=None,
+    )
+
+    pconfig = MagicMock()
+    pconfig.enabled = True
+    pconfig.extra = dict(extra or {})
+    mock_cfg = MagicMock()
+    mock_cfg.platforms = {platform: pconfig}
+    mock_cfg.thread_sessions_per_user = per_user
+
+    loop = MagicMock()
+    loop.is_running.return_value = True
+
+    def fake_run_coro(coro, _loop):
+        future = Future()
+        try:
+            future.set_result(asyncio.run(coro))
+        except BaseException as exc:
+            future.set_exception(exc)
+        return future
+
+    with patch("gateway.config.load_gateway_config", return_value=mock_cfg), \
+         patch("cron.scheduler.load_config", return_value={"cron": {"wrap_response": False}}), \
+         patch("asyncio.run_coroutine_threadsafe", side_effect=fake_run_coro), \
+         patch("gateway.mirror.mirror_to_session", return_value=True):
+        delivery_err = _deliver_result(
+            job, "Three bullets", adapters={platform: adapter}, loop=loop,
+        )
+
+    return delivery_err, adapter, store
+
+
 def test_matrix_room_thread_seed_key_matches_room_reply_key():
     """The Matrix adapter keys an in-thread reply on the ROOM's type (``group``), so a
     cron ``attach_to_session`` seed typed ``thread`` is a row no reply ever hits (#112918)."""
