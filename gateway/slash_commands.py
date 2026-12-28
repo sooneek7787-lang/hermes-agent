@@ -21,11 +21,10 @@ from pathlib import Path
 from typing import Optional, Union
 
 from agent.i18n import t
-from gateway.agents_listing import record_bg_run, record_job
 from gateway.chat_mute import any_mutes, clear_chat_mute, event_muted, format_remaining, parse_mute_duration, set_chat_mute
 from gateway.config import HomeChannel, Platform, PlatformConfig, persist_home_channel
 from gateway.platforms.base import BasePlatformAdapter, EphemeralReply, is_schedule_kind
-from gateway.platforms.event import MessageEvent
+from gateway.platforms.event import MessageEvent, TextReply
 from gateway.session import AsyncSessionStore, is_single_principal_session
 from gateway.session_detached import chat_running_key
 from gateway.session_transcript import TranscriptReadError
@@ -426,6 +425,7 @@ class GatewaySlashCommandsMixin(
     async def _handle_kanban_command(self, event: MessageEvent) -> str:
         """Handle /kanban — delegate to the shared kanban CLI (DB work in a thread pool). Allowed
         while an agent runs: the board is profile-agnostic and never touches agent state."""
+        from gateway.slash_access import policy_for_runner_source
         from hermes_cli.config_backend import ConfigBackendUnavailable
         from hermes_cli.kanban import run_slash
 
@@ -443,10 +443,15 @@ class GatewaySlashCommandsMixin(
             else:
                 action = tok
                 break
+        # /kanban takes every option of the host CLI, and the central slash gate can expose it to
+        # non-admins via user_allowed_commands: the forms that act on this machine stay with admins,
+        # as /yolo and /approvals do at their side-effect boundary, and a reply attaches no file.
+        host_paths = policy_for_runner_source(self, event.source).is_admin(event.source.user_id)
         try:
-            output = await asyncio.to_thread(run_slash, text)
+            output = await asyncio.to_thread(run_slash, text, host_paths=host_paths)
         except Exception as exc:  # pragma: no cover - defensive
-            return t("gateway.kanban.error_prefix", error=exc)
+            failure = t("gateway.kanban.error_prefix", error=exc)
+            return failure if host_paths else TextReply(failure)
 
         # Auto-subscribe on create, parsing the task id from the CLI's standard success line
         # ("Created t_abcd  (ready, ...)"). With --json there is no such line, so a scripting user
@@ -463,7 +468,8 @@ class GatewaySlashCommandsMixin(
         # Gateway messages have practical length caps; truncate long listings.
         if len(output) > 3800:
             output = output[:3800] + "\n" + t("gateway.kanban.truncated_suffix")
-        return output or t("gateway.kanban.no_output")
+        output = output or t("gateway.kanban.no_output")
+        return output if host_paths else TextReply(output)
 
     async def _kanban_auto_subscribe(self, event: MessageEvent, task_id: str, requested_board) -> bool:
         """Subscribe the event's chat to *task_id* notifications (notify+wake). False when the
@@ -1130,12 +1136,11 @@ class GatewaySlashCommandsMixin(
             note = t("gateway.diff.truncated_note", lines=len(diff_lines))
         return f"```diff\n{diff}{note}\n```"
 
-    def _track_background_task(self, coro) -> asyncio.Task:
+    def _track_background_task(self, coro) -> None:
         """Fire-and-forget *coro*, keeping a strong ref in ``_background_tasks`` until it finishes."""
         task = asyncio.create_task(coro)
         self._background_tasks.add(task)
         task.add_done_callback(self._background_tasks.discard)
-        return task
 
     async def _handle_background_command(self, event: MessageEvent) -> str:
         """Handle /bg <prompt> — run a prompt in a background thread with its own session; the
@@ -1144,11 +1149,10 @@ class GatewaySlashCommandsMixin(
         if not prompt:
             return t("gateway.background.usage")
         task_id = f"bg_{datetime.now().strftime('%H%M%S')}_{os.urandom(3).hex()}"
-        task = self._track_background_task(self._run_background_task(
+        self._track_background_task(self._run_background_task(
             prompt, event.source, task_id, event_message_id=self._reply_anchor_for_event(event),
             # Forward image/audio attachments so the background agent can see them.
             media_urls=list(event.media_urls or []), media_types=list(event.media_types or [])))
-        record_bg_run(self, task, task_id, self._session_key_for_source(event.source))  # ty: ignore[missing-attribute]  # GatewayRunner mixin
         return t("gateway.background.started", preview=_preview(prompt), task_id=task_id)
 
     async def _handle_btw_command(self, event: MessageEvent) -> str:
@@ -1202,8 +1206,7 @@ class GatewaySlashCommandsMixin(
             if adapter is not None:
                 await adapter.send(source.chat_id, reply, metadata=_thread_metadata)
 
-        task = self._track_background_task(_run_side_question())
-        record_job(task, session_entry.session_key)
+        self._track_background_task(_run_side_question())
         return t("gateway.btw.started", preview=preview)
 
     async def _handle_memory_command(self, event: MessageEvent) -> str:

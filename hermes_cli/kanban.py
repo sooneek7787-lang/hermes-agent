@@ -14,7 +14,7 @@ import shlex
 import sys
 import time
 from pathlib import Path
-from typing import Any, Optional
+from typing import Optional
 
 from agent.runtime_cwd import process_cwd
 from hermes_cli import kanban_db as kb
@@ -55,8 +55,6 @@ def _parse_metadata_flag(raw: Optional[str]) -> tuple[Optional[dict], int]:
             raise ValueError("must be a JSON object")
     except (ValueError, json.JSONDecodeError) as exc:
         return None, _err(f"kanban: --metadata: {exc}", 2)
-    # Set by the board while it stages files; taken from here it would register any file as its attachment.
-    metadata.pop("_staged_artifacts", None)
     return metadata, 0
 
 
@@ -238,9 +236,9 @@ def _is_delegated_child_cli_mutation(args: argparse.Namespace) -> bool:
 
 
 def _host_path_form(args: argparse.Namespace) -> Optional[str]:
-    """The form of a parsed invocation that names a path on the machine running Hermes, runs the
-    dispatcher or stops a worker there, or deletes files for good, under its full spelling; None for
-    every other form. Read from the parsed arguments, so an abbreviated option (``--body-f``) is the
+    """The form of a parsed invocation that names a path on the machine running Hermes, controls
+    the dispatcher or its workers there, or deletes files as maintenance, under its full spelling; None
+    for every other form. Read from the parsed arguments, so an abbreviated option (``--body-f``) is the
     same form."""
     action = getattr(args, "kanban_action", None)
     if action == "boards":
@@ -265,12 +263,6 @@ def _host_path_form(args: argparse.Namespace) -> Optional[str]:
         if (getattr(args, "workspace", None) or "").strip().startswith(("dir:", "worktree:")):
             return "create --workspace <path>"
     return None
-
-
-def _handoff_files(args: argparse.Namespace) -> dict[str, Any]:
-    """``deliver_files=False`` under ``run_slash(host_paths=False)``, else no argument at all: a gateway
-    not restarted since an update can hold an older ``kanban_db`` that does not take it."""
-    return {} if getattr(args, "host_paths", True) else {"deliver_files": False}
 
 
 def _joined_words(words) -> Optional[str]:
@@ -963,7 +955,7 @@ def _cmd_complete(args: argparse.Namespace) -> int:
                 done = kb.complete_task(conn, tid, result=args.result, summary=summary, metadata=metadata,
                                         expected_run_id=_worker_run_id_for(tid),
                                         force=bool(getattr(args, "force", False)), caller_cwd=process_cwd(),
-                                        **_handoff_files(args))
+                                        deliver_files=getattr(args, "host_paths", True))
             except kb.LiveClaimError:
                 fail_msg[tid] = (f"cannot complete {tid}: a live worker is running it. Wait for the "
                                  f"worker, `hermes kanban reclaim {tid}` to release it, or re-run with "
@@ -1007,7 +999,7 @@ def _cmd_edit(args: argparse.Namespace) -> int:
         ok = kb.edit_task(
             conn, args.task_id, title=title, body=body, priority=priority,
             result=result, summary=summary, metadata=metadata,
-            **_handoff_files(args),
+            deliver_files=getattr(args, "host_paths", True),
         )
     return _ok_or_err(
         ok,
@@ -1115,7 +1107,7 @@ def _cmd_request_review(args: argparse.Namespace) -> int:
             ok, reason = kb.request_review(
                 conn, tid, summary=summary, metadata=metadata, reviewer=getattr(args, "reviewer", None),
                 expected_run_id=_worker_run_id_for(tid), force=bool(getattr(args, "force", False)), with_reason=True,
-                caller_cwd=process_cwd(), **_handoff_files(args))
+                caller_cwd=process_cwd(), deliver_files=getattr(args, "host_paths", True))
         except kb.ArtifactPreservationError as artifact_err:
             ok, reason = False, f"{artifact_err}. Nothing changed; fix the path and retry."
         if not ok:

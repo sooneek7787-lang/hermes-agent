@@ -369,8 +369,16 @@ Semantics are honest at-least-once:
 - Redelivery is bounded: 3 attempts, 24-hour freshness, then the row is
   abandoned. Delivered rows are pruned after 7 days.
 
-Disable with `gateway.delivery_ledger: false` in `config.yaml` (restores the
-old behavior: in-flight responses are lost on crash).
+Disable with `gateway.delivery_ledger: false` in `config.yaml`. Without the
+ledger the gateway cannot tell whether a response sent just before a crash
+reached the platform, and it never resends the stored text. Instead, if the
+interrupted turn started recently enough (1 hour by default, or twice
+`HERMES_AGENT_TIMEOUT` if that is longer) and the chat can be resumed (its
+platform is connected, the sender is still allowed, and the gateway is not
+caught in a restart loop), the next start makes at most one attempt to have
+the agent continue it. This is best effort, not a guaranteed answer: the chat
+may get a second answer without the "Recovered reply" label, or may never get
+the original answer.
 
 ### Session continuity
 
@@ -557,7 +565,9 @@ gateway:
 
 **Backward compat:** if `allow_admin_from` is not set for a scope, the tier split is disabled for that scope and every allowed user has full access. Existing installs keep working with no changes — opt in when you want the distinction.
 
-**Folded forms have their own key.** Allowing a command does not allow these forms of it: `goal-add` (`/goal add`, `/goal remove`, `/goal subgoals`), `model-runtime` (`/model --runtime`), `status-egress` (the egress block of `/status`) and `help-pages` (`/help <page>`). A list that still names the old command (`subgoal`, `codex-runtime`, `egress`, `commands`) grants its new key, and `topup` grants `billing`. `reload-mcp` and `reload-skills` still admit `/reload mcp` and `/reload skills` (one each); `reload` admits both. `/memory approval on|off` and `/skills approval on|off` change the profile's configuration, so allowing `memory` or `skills` allows reviewing staged writes but not that switch; list `memory approval` or `skills approval` to allow it.
+**Folded forms have their own key.** Allowing a command does not allow these forms of it: `goal-add` (`/goal add`, `/goal remove`, `/goal subgoals`), `model-runtime` (`/model --runtime`), `status-egress` (the egress block of `/status`) and `help-pages` (`/help <page>`). A list that still names the old command (`subgoal`, `codex-runtime`, `egress`, `commands`) grants its new key, and `topup` grants `billing`. `reload-mcp` and `reload-skills` still admit `/reload mcp` and `/reload skills` (one each); `reload` admits both.
+
+**`/kanban` keeps its host forms for admins.** A non-admin who holds `kanban` runs the board verbs, but not the forms that use files or processes on the machine running Hermes: `create --body-file`, `create --workspace dir:<path>` / `worktree:<path>`, `attach`, `boards export`, `boards import`, `boards create --default-workdir`, `boards set-default-workdir <path>`, `daemon`, `dispatch`, `reclaim`, `reassign --reclaim`, `gc`, `boards rm --delete` and `boards delete`. Those answer *⛔ … is admin-only here*. Files are held back the same way: a non-admin's `complete`, `request-review` or `edit --result` is announced as text, without attaching a file it names, and so is every reply to their `/kanban`. A worker's or an admin's files are still attached.
 
 **Answering prompts counts as running the command.** Answering a dangerous-command approval is `/approve` or `/deny`, and answering a slash-command confirmation (`/reset`, `/reload mcp`, …) runs that command. So in a gated scope a non-admin cannot answer them any other way either: typing a bare `yes` / `always`, a typed confirm reply, or tapping a native button (Telegram, Discord, Slack, Matrix, Feishu, Teams, WhatsApp Cloud, QQ Bot, relay) gets the same *⛔ /approve is admin-only here* note and the prompt stays pending for an admin. Adding `approve` (or `deny`, or the confirmed command) to `user_allowed_commands` lets members answer, exactly as it lets them type it. Clarify questions are not commands and are unaffected. A narrowed [`approvals.approvers`](../security.md#who-can-answer-an-approval-in-a-shared-chat-approvalsapprovers) takes precedence over this: then the requester, the listed ids and the admins answer.
 
@@ -620,14 +630,10 @@ display:
   tool_progress_command: false  # set to true to enable /verbose in messaging
   # How progress is grouped on platforms that support message editing:
   #   accumulate (default) — edit one bubble in place as tools run
-  #   latest               — edit one bubble that shows only the current action, without its arguments
   #   separate             — send one message per tool (pre-v0.9 style; noisier)
   # Only applies where tool_progress is already enabled.
-  tool_progress_grouping: accumulate   # accumulate | latest | separate
+  tool_progress_grouping: accumulate   # accumulate | separate
 ```
-
-With `latest`, a platform that refuses an edit gets no further tool messages in that turn. Add
-[`cleanup_progress: true`](#progress-bubble-cleanup-opt-in) to delete the message once the answer has arrived.
 
 An unrecognised `tool_progress` value — a typo, or a mode copied from another tool — is not read as a
 request for more output: the gateway logs it once and keeps the platform's own default, so a Telegram
