@@ -23,35 +23,13 @@ from gateway.slash_access import authorizing_profile, primary_profile
 
 _LIST_CAP = 12  # /agents shows at most this many rows per section
 
-# A ``/bg`` run's id (its task's name) -> the session key of the chat that started it.
-_BG_CHATS: dict[str, str] = {}
-
-# An async job -> the session key of the chat that started it; an entry goes away with its task.
-_JOB_CHATS: WeakKeyDictionary[asyncio.Task, str] = WeakKeyDictionary()
+# A ``/bg`` run's task -> (its run id, the session key of the chat that started it).
+_BG_RUNS: WeakKeyDictionary[asyncio.Task, tuple[str, str]] = WeakKeyDictionary()
 
 
-def record_job(task: asyncio.Task, session_key: str) -> None:
-    """Remember which chat started the async job *task*, so that chat's ``/agents`` counts it."""
-    _JOB_CHATS[task] = session_key
-
-
-def record_bg_run(runner, task: asyncio.Task, run_id: str, session_key: str) -> None:
-    """Remember which chat started the ``/bg`` run *task*: nothing else links the two. A run is forgotten
-    once it is over and no process carries its id (a ``persist_on_release`` one outlives the run)."""
-    task.set_name(run_id)
-    live = {job.get_name() for job in runner._background_tasks if isinstance(job, asyncio.Task)}
-    live |= set(_process_keys())
-    for ended in _BG_CHATS.keys() - live:
-        del _BG_CHATS[ended]
-    _BG_CHATS[run_id] = session_key
-    record_job(task, session_key)
-
-
-def _process_keys() -> list[str]:
-    """The distinct session keys running processes are stored under."""
-    from terminal_backends.process_registry import process_registry
-    with process_registry._lock:
-        return list(dict.fromkeys(p.session_key for p in process_registry._running.values()))
+def record_bg_run(task: asyncio.Task, run_id: str, session_key: str) -> None:
+    """Remember which chat started the ``/bg`` run *task*: nothing else links the two."""
+    _BG_RUNS[task] = (run_id, session_key)
 
 
 @dataclass(frozen=True)
@@ -59,22 +37,22 @@ class _Scope:
     """What one ``/agents`` reply may list."""
 
     own: frozenset[str]  # the chat's route, plus its current conversation's detached key
-    aliases: dict[str, set[str]]  # an agent's session id or a /bg run id -> the session keys it belongs to
+    aliases: dict[str, str]  # an agent's session id or a /bg run id -> the session key it belongs to
     store: Any
     prefix: str | None  # ``--all``: keys starting with it are listed too; None = only the chat's own
     ownerless: bool  # ``--all``: count the async jobs no chat is recorded for
 
-    def owners(self, key: str) -> set[str]:
-        """The session keys *key* belongs to; itself when it is one, or names nothing known. Several chats
-        can be on one conversation (``/resume`` in a second chat), whether or not an agent runs in one."""
-        if key.startswith("agent:"):
-            return {key}
-        stored = self.store.session_keys_for(key) if self.store is not None else ()
-        return self.aliases.get(key, set()).union(stored) or {key}
+    def owner_key(self, key: str) -> str:
+        """The session key *key* belongs to; itself when it is one, or names nothing known."""
+        if key in self.aliases:
+            return self.aliases[key]
+        entry = self.store.lookup_by_session_id(key) if self.store is not None and not key.startswith("agent:") else None
+        route = getattr(entry, "session_key", None)
+        return route if isinstance(route, str) else key
 
     def lists(self, key: str) -> bool:
-        return any(owner in self.own or (self.prefix is not None and owner.startswith(self.prefix))
-                   for owner in self.owners(key))
+        owner = self.owner_key(key)
+        return owner in self.own or (self.prefix is not None and owner.startswith(self.prefix))
 
 
 def _own_keys(runner, route: str) -> frozenset[str]:
@@ -89,10 +67,9 @@ def _own_keys(runner, route: str) -> frozenset[str]:
 
 
 def _scope(runner, source, *, show_all: bool) -> _Scope:
-    aliases = {run_id: {key} for run_id, key in _BG_CHATS.items()}
-    for key, agent in (getattr(runner, "_running_agents", None) or {}).items():
-        if isinstance(sid := getattr(agent, "session_id", None), str) and sid:
-            aliases.setdefault(sid, set()).add(key)
+    aliases = {sid: key for key, agent in (getattr(runner, "_running_agents", None) or {}).items()
+               if isinstance(sid := getattr(agent, "session_id", None), str) and sid}
+    aliases.update(_BG_RUNS.values())
     prefix, ownerless = ("" if show_all else None), show_all
     if show_all and getattr(getattr(runner, "config", None), "multiplex_profiles", False):
         # The admin check read this profile's config, so ``--all`` reaches this profile's sessions only,
@@ -106,10 +83,10 @@ def _scope(runner, source, *, show_all: bool) -> _Scope:
 def _running_processes(scope: _Scope) -> list[dict]:
     from terminal_backends.process_registry import process_registry
     with suppress(Exception):
-        # By key: list_sessions() may wait on each process it returns to observe its exit.
-        rows = process_registry.list_sessions() if scope.prefix == "" else [
-            row for key in _process_keys() if scope.lists(key) for row in process_registry.list_sessions(session_key=key)]
-        return [row for row in rows if row.get("status") == "running"]
+        with process_registry._lock:  # list_sessions() rows reach the model, so they carry no session key
+            keys = {p.id: p.session_key for p in process_registry._running.values()}
+        return [p for p in process_registry.list_sessions()
+                if p.get("status") == "running" and p["session_id"] in keys and scope.lists(keys[p["session_id"]])]
     return []
 
 
@@ -123,13 +100,11 @@ def _delegations(scope: _Scope) -> list[dict]:
 
 
 def _async_jobs(runner, scope: _Scope) -> int:
-    """The gateway's unfinished async jobs *scope* covers. A chat's are its ``/bg`` runs, ``/btw`` questions,
-    ``/login`` and idle compaction; the others are the gateway's own or over in moments, and count as ownerless."""
+    """The gateway's unfinished async jobs *scope* covers; only a ``/bg`` run records its chat."""
     jobs = [task for task in (getattr(runner, "_background_tasks", None) or ())
             if hasattr(task, "done") and not task.done()]
-    chats = {task: key for key, task in (getattr(runner, "_cache_expiry_jobs", None) or {}).items()}
-    owners = [chats.get(task) or _JOB_CHATS.get(task) if isinstance(task, asyncio.Task) else None for task in jobs]
-    return sum(scope.ownerless if owner is None else scope.lists(owner) for owner in owners)
+    owners = [_BG_RUNS.get(task) if isinstance(task, asyncio.Task) else None for task in jobs]
+    return sum(scope.ownerless if owner is None else scope.lists(owner[1]) for owner in owners)
 
 
 def _clip(text: str, limit: int) -> str:
