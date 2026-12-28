@@ -212,3 +212,162 @@ async def test_a_lookup_that_fails_only_at_connect_is_a_failure_too(internal, mo
     monkeypatch.setattr(url_safety, "_getaddrinfo", resolve)
     event = await _localized("http://cdn.example/a.png")
     assert (event.media_urls, event.text) == (["http://cdn.example/a.png"], "look")
+
+
+@contextmanager
+def _socks_proxy(body: bytes, *, greeting: bytes = b"\x05\x00"):
+    """A SOCKS5 server that answers the tunnelled request itself; yields ``(port, hosts asked for)``.
+    Another *greeting* is all it says: a port where something else listens."""
+    listener, hosts = socket.create_server(("127.0.0.1", 0)), []
+
+    def serve():
+        while True:
+            try:
+                conn, _ = listener.accept()
+            except OSError:
+                return
+            with conn, conn.makefile("rb") as stream:
+                stream.read(stream.read(2)[1])  # version, method count, methods
+                conn.sendall(greeting)
+                if greeting != b"\x05\x00":
+                    continue
+                kind = stream.read(4)[3]
+                hosts.append(stream.read(stream.read(1)[0] if kind == 3 else 4))
+                stream.read(2)
+                conn.sendall(b"\x05\x00\x00\x01" + bytes(6))
+                while stream.readline().strip():
+                    pass
+                conn.sendall(b"HTTP/1.1 200 OK\r\nConnection: close\r\nContent-Length: %d\r\n\r\n" % len(body) + body)
+
+    threading.Thread(target=serve, daemon=True).start()
+    try:
+        yield listener.getsockname()[1], hosts
+    finally:
+        listener.close()
+
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize("scheme", ["socks", "socks5"])
+async def test_every_proxy_spelling_hermes_accepts_carries_the_download(internal, public_dns, monkeypatch, scheme):
+    monkeypatch.setenv("NO_PROXY", "localhost,[::1]")
+    rehost = f"http://127.0.0.1:{internal.server_port}/relay/media/m1"
+    client = RelayMediaClient(f"http://127.0.0.1:{internal.server_port}", "gw1", "sec")
+    with _socks_proxy(PNG) as (port, hosts):
+        monkeypatch.setenv("ALL_PROXY", f"{scheme}://127.0.0.1:{port}")
+        before = dict(os.environ)
+        event = _event("http://cdn.example/a.png", rehost, "http://cdn.example/a.png")
+        await localize_inbound_media(event, lambda: client)
+        assert dict(os.environ) == before  # urllib, which fetches the re-hosts, needs the brackets
+    assert hosts == [b"cdn.example"] * 2 and [path for path, _headers in internal.seen] == ["/relay/media/m1"]
+    for path in event.media_urls:
+        assert Path(path).read_bytes() == PNG
+        Path(path).unlink()
+
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize("excluded", ["*", "127.0.0.1", "127.0.0.1,[::1]"])
+async def test_a_host_excluded_from_the_proxy_is_dialed_directly(internal, proxy, monkeypatch, excluded):
+    monkeypatch.setattr(url_safety, "_global_allow_private_urls", lambda: True)
+    monkeypatch.setenv("NO_PROXY", excluded)
+    path = await _client().download(f"http://127.0.0.1:{internal.server_port}/x.png")
+    Path(path).unlink()
+    assert len(internal.seen) == 1 and proxy.seen == []
+
+
+@pytest.mark.asyncio
+async def test_a_proxy_that_does_not_speak_socks_is_a_failed_download(internal, public_dns, monkeypatch, tmp_path):
+    with _socks_proxy(PNG, greeting=b"HTTP/1.1 400 Bad Request\r\n\r\n") as (port, _hosts):
+        monkeypatch.setenv("ALL_PROXY", f"socks5://127.0.0.1:{port}")
+        assert await _client().download("http://cdn.example/a.png") is None
+        event = await _localized("http://cdn.example/a.png", str(tmp_path), "http://169.254.169.254/latest/meta-data/")
+    assert (event.media_urls, event.text) == (["http://cdn.example/a.png"], f"look\n{NOTE}\n{NOTE}")
+
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize("client", [True, False])
+async def test_an_unexpected_error_costs_only_its_own_attachment(proxy, monkeypatch, tmp_path, caplog, client):
+    def check(url):
+        if "bad" in url:
+            raise RuntimeError(url)
+        return url_safety.UrlVerdict.SAFE
+
+    monkeypatch.setattr("gateway.relay.media.check_url", check)
+    monkeypatch.setattr(url_safety, "check_url", check)
+    proxy.routes["http://cdn.example/a.png"] = (404, {}, b"gone")
+    event = await _localized("http://bad.example/?sig=s3cret", str(tmp_path), "http://cdn.example/a.png", client=client)
+    assert (event.media_urls, event.text) == (["http://cdn.example/a.png"], f"look\n{NOTE}\n{NOTE}")
+    assert "RuntimeError" in caplog.text and "s3cret" not in caplog.text
+
+
+@pytest.fixture
+def multiplexed(tmp_path, monkeypatch, internal):
+    """``build(primary, work)``: a relay adapter of a gateway serving both profiles, each with its own
+    ``allow_private_urls``. Only the primary has relay credentials; chat ``routed`` is routed to ``work``."""
+    root, work = tmp_path / ".hermes", tmp_path / ".hermes" / "profiles" / "work"
+    work.mkdir(parents=True)
+    monkeypatch.setattr(Path, "home", lambda: tmp_path)
+    monkeypatch.setenv("HERMES_HOME", str(root))
+    monkeypatch.setattr("gateway.run._hermes_home", root)
+    monkeypatch.setattr(url_safety, "_allow_private_resolved", False)
+
+    def build(primary: bool, routed: bool) -> RelayAdapter:
+        (root / "config.yaml").write_text(
+            f"security: {{allow_private_urls: {str(primary).lower()}}}\n"
+            f"gateway: {{relay_url: 'ws://127.0.0.1:{internal.server_port}/relay', relay_id: gw1, relay_secret: sec}}\n")
+        (work / "config.yaml").write_text(f"security: {{allow_private_urls: {str(routed).lower()}}}\n")
+        config = GatewayConfig(sessions_dir=tmp_path / "sessions")
+        config.multiplex_profiles = True
+        config._runtime_profile_homes = (("default", root), ("work", work))
+        config.profile_routes = [ProfileRoute(name="r", platform="telegram", profile="work", chat_id="routed")]
+        adapter = RelayAdapter(PlatformConfig(enabled=True),
+                               CapabilityDescriptor(1, "telegram", "F", 4096, False, True, False, "plain", "chars"))
+        adapter.gateway_runner = GatewayRunner(config)
+        adapter.gateway_runner.adapters[Platform.RELAY] = adapter
+        return adapter
+
+    return build
+
+
+async def _arrive(adapter, monkeypatch, *urls, chat_id="c1", profile=None) -> MessageEvent:
+    """The event as the adapter hands it on from the socket reader."""
+    seen = []
+
+    async def handle_message(event):
+        seen.append(event)
+
+    monkeypatch.setattr(adapter, "handle_message", handle_message)
+    event = _event(*urls)
+    event.source.chat_id, event.source.profile = chat_id, profile
+    await adapter._on_inbound(event)
+    assert seen == [event]
+    return event
+
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize("target", [{"profile": "work"}, {"chat_id": "routed"}], ids=["stamped", "route"])
+@pytest.mark.parametrize("routed", [True, False])
+async def test_the_opt_out_is_the_routed_profiles(internal, multiplexed, monkeypatch, routed, target):
+    adapter = multiplexed(not routed, routed)
+    url, rehost = (f"http://127.0.0.1:{internal.server_port}{path}" for path in ("/x.png", "/relay/media/m1"))
+    event = await _arrive(adapter, monkeypatch, url, rehost, **target)  # the first media message: client not built yet
+    fetched = ["/x.png"] * routed + ["/relay/media/m1"]
+    assert [path for path, _headers in internal.seen] == fetched
+    assert [Path(path).read_bytes() for path in event.media_urls] == [PNG] * len(fetched)
+    own = await _arrive(adapter, monkeypatch, url)  # and the primary's own chat keeps the primary's setting
+    assert len(internal.seen) == len(fetched) + (not routed)
+    for path in event.media_urls + own.media_urls:
+        Path(path).unlink()
+
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize("failure", [None, OSError, ConfigBackendUnavailable], ids=["unserved", "unreadable", "backend-down"])
+async def test_a_profile_that_cannot_be_bound_fetches_nothing(internal, multiplexed, monkeypatch, failure):
+    adapter = multiplexed(True, True)
+    if failure:
+        async def prepare(_home):
+            raise failure("down")
+
+        monkeypatch.setattr("gateway.profile_scope_prefetch.prepare_profile_scope", prepare)
+    urls = [f"http://127.0.0.1:{internal.server_port}{path}" for path in ("/x.png", "/relay/media/m1")]
+    event = await _arrive(adapter, monkeypatch, *urls, profile="work" if failure else "ghost")
+    assert internal.seen == [] and event.media_urls == []
