@@ -328,8 +328,8 @@ def _seed_cron_session(
 
 def _seed_cron_thread_session(
     job: dict, adapter, platform_name: str, chat_id: str, thread_id: str, mirror_text: str,
-    chat_name: Optional[str] = None, is_dm: bool = False, scope_id: Optional[str] = None,
-) -> None:
+    chat_name: Optional[str] = None, is_dm: bool = False, scope_id: Optional[str] = None, user_id: str = "system:cron",
+) -> bool:
     """Seed the freshly-opened cron thread's session with the brief (never raises), else the
     user's in-thread reply resolves to a transcript without it. Threads are participant-shared
     (no real user_id); a DM thread must seed ``chat_type="dm"`` — DM-thread replies route through
@@ -338,13 +338,13 @@ def _seed_cron_thread_session(
     (``_THREAD_REPLY_CHAT_TYPE``)."""
     text = (mirror_text or "").strip()
     if not text:
-        return
+        return False
     try:
         ok = _seed_cron_session(
             job, adapter, platform_name, chat_id, text,
             thread_id=str(thread_id),
             chat_type="dm" if is_dm else _THREAD_REPLY_CHAT_TYPE.get(platform_name.lower(), "thread"),
-            user_id="system:cron", user_name="Cron", chat_name=chat_name, scope_id=scope_id,
+            user_id=user_id, user_name="Cron", chat_name=chat_name, scope_id=scope_id,
             discord_keys_on_thread=True)
         if ok:
             logger.info(
@@ -355,11 +355,13 @@ def _seed_cron_thread_session(
                 "Job '%s': thread seed did NOT land on %s:%s thread=%s — an "
                 "in-thread reply will not see this brief",
                 job.get("id", "?"), platform_name, chat_id, thread_id)
+        return bool(ok)
     except Exception as e:
         # WARNING, not debug: a silent seed failure IS the continuation-amnesia bug.
         logger.warning(
             "Job '%s': seeding cron thread session failed for %s:%s:%s: %s",
             job.get("id", "?"), platform_name, chat_id, thread_id, e)
+        return False
 
 
 def _seed_cron_channel_session(
@@ -1510,8 +1512,7 @@ def _seed_live_delivery_sessions(t: _TargetDelivery, delivered_message_id) -> No
     if t.opened_thread_id:
         _seed_cron_thread_session(
             job, t.runtime_adapter, t.platform_name, t.chat_id, t.opened_thread_id, t.mirror_text,
-            **seed_kwargs,
-        )
+            **seed_kwargs)
         thread_seeded = True
     # in_channel: CREATE + seed the flat session (the mirror only APPENDS to an existing one). Same
     # `inchannel_continuable` gate as the flatten in _deliver_result (must not drift). Origin
@@ -1530,17 +1531,12 @@ def _seed_live_delivery_sessions(t: _TargetDelivery, delivered_message_id) -> No
         if delivered_message_id:
             _seed_cron_thread_session(
                 job, t.runtime_adapter, t.platform_name, t.chat_id, str(delivered_message_id),
-                t.mirror_text,
-                **seed_kwargs)
+                t.mirror_text, **seed_kwargs)
     elif t.mirror_this_target and t.thread_id and not t.in_channel_surface and not thread_seeded:
-        # Explicit thread/topic target (``telegram:<chat>:<topic>``): the plain mirror only APPENDS,
-        # so a topic with no session yet (its first automatic message) would drop the brief and
-        # the reply would start blank (#157965). Create-or-reuse the row the reply keys to.
-        _seed_cron_thread_session(
-            job, t.runtime_adapter, t.platform_name, t.chat_id, str(t.thread_id), t.mirror_text,
-            **seed_kwargs,
-        )
-        thread_seeded = True
+        # Named topic: the mirror only APPENDS, so one with no session yet would lose the brief (#157965).
+        named = _origin.named_thread_seed_kwargs(t, seed_kwargs)
+        thread_seeded = named is not None and _seed_cron_thread_session(
+            job, t.runtime_adapter, t.platform_name, t.chat_id, str(t.thread_id), t.mirror_text, **named)
     elif t.in_channel_surface and not t.inchannel_continuable:
         logger.warning(
             "Job '%s': in_channel delivery to %s:%s is not a "
