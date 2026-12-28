@@ -160,10 +160,6 @@ person who asked for it: the sender of the turn that spawned it, or whoever sent
 `""`, so one profile's user ID never reaches another profile's plugins. In a chat
 several people share, an automatic turn nobody is known to have asked for (a
 `/goal` or `/loop` step, a Kanban wake, a `/review` result) also reports `""`.
-In a Telegram group that observes unmentioned messages, `sender_id` is the person
-who wrote the message. Once a second person steers or redirects a running turn, it
-belongs to neither: children it starts after that report `""`, while its own
-`pre_llm_call` names the person who opened it.
 
 Common `post_llm_call` fields include `session_id`, `turn_id`,
 `user_message`, `assistant_response`, `conversation_history`, `model`, and
@@ -324,7 +320,9 @@ Subagent hooks describe delegated child-agent work:
 
 `subagent_start` fields include `parent_session_id`, `parent_turn_id`,
 `parent_subagent_id`, `child_session_id`, `child_subagent_id`, `child_role`,
-and `child_goal`.
+`child_goal`, and `sender_id` (the messaging user who asked for the child, or
+`""`). The hook fires in the launching profile, so it keeps the real sender even
+when the child runs in another profile.
 
 `subagent_stop` fields include parent/child session IDs, role/status fields,
 `child_summary`, `duration_ms`, and a metadata-only `tool_call_history`. Each
