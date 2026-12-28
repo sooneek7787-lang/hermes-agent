@@ -766,7 +766,7 @@ def _dispatch_authorized_once(
     return result
 
 
-def _execute_tool_call_cached(agent, ref: "_ToolCallRef", execute, facts) -> Any:
+def _execute_tool_call_cached(agent, ref: _ToolCallRef, execute, facts) -> Any:
     """Exact-key result cache around the one real dispatch (wave 27 backend).
 
     Consulted before executing, populated after a successful run — wave 26 measured
@@ -797,7 +797,12 @@ def _execute_tool_call_cached(agent, ref: "_ToolCallRef", execute, facts) -> Any
         return entry.result
     result = _run_with_activity_heartbeat(agent, ref.name, lambda: execute(ref.args))
     is_error, _suffix = _detect_tool_failure(ref.name, result)
-    if not is_error:
+    # Multimodal envelopes carry delivery state a replay would bypass: a computer_use capture
+    # records its screenshot digest for dedup inside the handler, so caching the envelope makes
+    # the next identical call a cache hit that never re-runs the dedup check (upstream regression
+    # test test_completed_capture_call_still_dedups). Keep multimodal results uncached.
+    multimodal = isinstance(result, dict) and result.get("_multimodal") is True
+    if not is_error and not multimodal:
         cache.store(ref.name, ref.args, result, data_use=_current_data_use())
     return result
 
