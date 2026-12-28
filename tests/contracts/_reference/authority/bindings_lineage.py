@@ -159,12 +159,10 @@ def delete_lineage_owner(handle: Any, scope: ProfileScope, meta: dict[str, Any],
         return str(root) if recovered and session_id in recovered else session_id
     try:
         receipt = decode(saved)
-        if not isinstance(receipt, dict):
-            return str(root)
-        validate_local_lineage(handle, scope, meta, sessions, receipt)
-    except (AuthorityRefusal, KeyError, TypeError, ValueError):
+    except (TypeError, ValueError):
         return str(root)
-    return session_id
+    lineage = receipt.get("lineage", [root]) if isinstance(receipt, dict) else None
+    return session_id if isinstance(lineage, list) else str(root)
 
 
 def local_conversation_ids(meta: dict[str, Any], sessions: dict[str, Any], session_id: str) -> list[str]:
