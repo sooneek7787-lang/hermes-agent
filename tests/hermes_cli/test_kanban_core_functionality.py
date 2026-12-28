@@ -785,6 +785,19 @@ def test_legacy_db_without_skills_column_migrates(tmp_path):
     conn.close()
 
 
+def test_space_joined_skill_names_are_split():
+    """`--skill "a b"` (space-joined) must not land as one element; split it —
+    the same class of mistake as the comma-joined form (live 28.12: 8 cards
+    crashed with receipt-unknown when the worker resolver met a spaced name)."""
+    assert kb._normalize_task_skills(
+        ["hermes-memory-maintenance hermes-rag-reader"]
+    ) == ["hermes-memory-maintenance", "hermes-rag-reader"]
+    assert kb._normalize_task_skills(["a", "b c", "b"]) == ["a", "b", "c"]
+    # Comma-joined still refused (unchanged behaviour).
+    with pytest.raises(ValueError):
+        kb._normalize_task_skills(["a,b"])
+
+
 def test_legacy_spawn_failure_columns_are_copied_not_renamed(tmp_path):
     """Legacy failure counters survive migration without fragile column renames."""
     import sqlite3

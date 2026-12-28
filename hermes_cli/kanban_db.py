@@ -1088,6 +1088,16 @@ def _normalize_task_skills(skills: Optional[Iterable[str]]) -> Optional[list[str
         name = str(s).strip()
         if not name:
             continue
+        if " " in name:
+            # Space-joined value (e.g. `--skill "a b"`) must not land in one
+            # argv slot: split into separate names — same class of mistake as
+            # the comma-joined form below (live 28.12: 8 cards crashed with
+            # receipt-unknown when the worker resolver met a spaced name).
+            for part in name.split():
+                if part and part not in seen:
+                    seen.add(part)
+                    cleaned.append(part)
+            continue
         if "," in name:
             raise ValueError(
                 f"skill name cannot contain comma: {name!r} "
