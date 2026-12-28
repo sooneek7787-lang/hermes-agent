@@ -3,6 +3,10 @@ import { describe, expect, it } from 'vitest'
 import { createStoreStrategy } from './store-client'
 import { updateFailureClass } from './update-failure'
 
+afterEach(() => {
+  vi.unstubAllGlobals()
+})
+
 it('the production runner passes modes, full HWND and isolated payload imports', async () => {
   const calls: {
     python: string
