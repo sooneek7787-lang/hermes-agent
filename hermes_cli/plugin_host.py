@@ -570,6 +570,29 @@ class PluginHost:
         for error in errors:
             logger.warning("Plugin '%s' on_unload callback failed in the plugin host: %s", plugin_key, error)
 
+    def drop_stopped(self) -> None:
+        """After a sweep, or the unload of one plugin: the plugins that are not loaded now were stopped."""
+        channel = self._channel
+        if self._held and channel is not None and channel.closed_reason is None:
+            for plugin_key, load in channel.call("drop_stopped", {}) or ():
+                self._held.pop((plugin_key, load), None)
+
+    def _send_releases(self, channel: Channel, wake: queue.SimpleQueue) -> None:
+        """Tell the host at once when Hermes lets go of an object, not with the next call: letting go of an
+        unloaded load's last one is what ends that load."""
+        while channel.closed_reason is None:
+            try:
+                self._flush_releases(channel)
+            except PluginHostUnavailable:
+                return
+            wake.get()
+
+    def _flush_releases(self, channel: Channel, timeout: Optional[float] = None) -> None:
+        if self._releases:
+            released, self._releases = self._releases, []
+            for plugin_key, load in channel.call("release", {"refs": released}, timeout=timeout) or ():
+                self._held.pop((plugin_key, load), None)
+
     # -- parent -> host -----------------------------------------------------------------------------
     def _call(self, method: str, params: dict[str, Any], *, generation: Optional[int] = None,
               timeout: Optional[float] = None, returns: Any = None,
