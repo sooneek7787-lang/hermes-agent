@@ -205,3 +205,70 @@ async def test_a_reply_to_a_member_shows_a_path_as_text(host_file, monkeypatch, 
     assert card in reply
     assert chat.adapter.files == ([str(host_file)] if attaches else [])
     assert (str(host_file) in reply) is (not attaches)
+
+
+@pytest.mark.asyncio
+async def test_a_handoff_cannot_register_a_host_file_as_an_attachment(host_file, monkeypatch):
+    """``_staged_artifacts`` is the board's own bookkeeping. Read from ``--metadata`` it listed any
+    file as an attachment, and removing that attachment deleted the file."""
+    chat = _Chat(monkeypatch, GATED)
+    card = await chat.new_card(MEMBER)
+    meta = json.dumps({"_staged_artifacts": [str(host_file)], "tests": 3})
+
+    await chat.say(f"/kanban complete {card} --summary done --metadata '{meta}'", MEMBER)
+    await chat.say("/kanban attach-rm 1", MEMBER)
+
+    assert host_file.read_text(encoding="utf-8") == "HOST-FILE"
+    with kbc.connect_closing() as conn:
+        assert kb.list_attachments(conn, card) == []
+        assert kb.latest_run(conn, card).metadata == {"tests": 3}
+
+
+@pytest.mark.asyncio
+async def test_only_the_copies_a_handoff_made_become_attachments(host_file, monkeypatch):
+    """Next to a workspace file that is copied, a path that merely starts with the attachments dir was
+    registered as well, and removing that attachment deleted the file it leads to."""
+    chat = _Chat(monkeypatch, GATED)
+    card = await chat.new_card(MEMBER)
+    with kbc.connect_closing() as conn:
+        workspace = kbw.resolve_workspace(kb.get_task(conn, card))
+        kbw.set_workspace_path(conn, card, workspace)
+    (workspace / "out.txt").write_text("made here", encoding="utf-8")
+    folder = kb.task_attachments_dir(card).resolve()
+    outside = folder.joinpath(*[".."] * (len(folder.parts) - 1), *host_file.resolve().parts[1:])
+    meta = json.dumps({"artifacts": [str(workspace / "out.txt"), str(outside)]})
+
+    await chat.say(f"/kanban complete {card} --summary done --metadata '{meta}'", MEMBER)
+
+    with kbc.connect_closing() as conn:
+        attached = [a.stored_path for a in kb.list_attachments(conn, card)]
+    assert attached == [str(folder / "out.txt")]
+    for number in (1, 2):
+        await chat.say(f"/kanban attach-rm {number}", MEMBER)
+    assert host_file.read_text(encoding="utf-8") == "HOST-FILE"
+
+
+@pytest.mark.asyncio
+async def test_a_result_is_judged_by_the_writer_of_the_text_that_was_read(host_file, monkeypatch):
+    """An admin's correction that lands while the notifier reads the card does not vouch for the
+    member's text it already holds."""
+    chat = _Chat(monkeypatch, GATED)
+    card = await chat.new_card(MEMBER)
+    await chat.say(f"/kanban complete {card} --result 'See {host_file}'", MEMBER)
+    chat.adapter.files.clear()
+    get_task, corrected = kb.get_task, []
+
+    def corrected_right_after(conn, task_id):
+        task = get_task(conn, task_id)
+        if not corrected:
+            corrected.append(task.result)
+            with kbc.connect_closing() as other:
+                assert kb.edit_task(other, card, result="corrected")
+        return task
+
+    with monkeypatch.context() as patch:
+        patch.setattr(kb, "get_task", corrected_right_after)
+        assert await chat.tick()
+
+    assert str(host_file) in corrected[0]
+    assert chat.adapter.files == []
