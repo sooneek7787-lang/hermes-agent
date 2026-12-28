@@ -111,3 +111,30 @@ def test_unavailable_computer_selector_never_falls_back_to_local(tmp_path):
                                       task_id="no-device")
         assert "device" in json.loads(result)["error"]
         assert not target.exists()
+
+
+def test_arguments_wrapper_is_hoisted_before_validation():
+    """The 27.12 delegate_task class: the model sent the payload wrapped in an
+    ``arguments`` object; the gate flagged it unknown and the handler saw no
+    tasks. The wrapper must be hoisted to the top level before validation."""
+    received = {}
+
+    def handler(args, *a, **kw):
+        received.update(args or {})
+        return '{"status": "ok"}'
+
+    registry.register(
+        name="probe_hoist", toolset="tools", handler=handler,
+        schema={"name": "probe_hoist", "description": "probe",
+                "parameters": {"type": "object", "properties": {"a": {"type": "string"}}}})
+    try:
+        result = json.loads(handle_function_call(
+            "probe_hoist", {"arguments": {"a": "1", "b": "2"}}, task_id="t"))
+        assert result == {"status": "ok"}, result
+        assert received.get("a") == "1" and received.get("b") == "2"
+        # Collision: a top-level key wins over the wrapper's, and the wrapper is consumed.
+        received.clear()
+        handle_function_call("probe_hoist", {"a": "top", "arguments": {"a": "inner"}}, task_id="t")
+        assert received.get("a") == "top"
+    finally:
+        registry.deregister("probe_hoist")
