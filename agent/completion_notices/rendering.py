@@ -144,18 +144,10 @@ _TRUNCATED_SUMMARY_NOTE = (
     "[TRUNCATED — subagent hit its iteration cap; the summary below "
     "may be incomplete. Verify before relying on it, or re-dispatch "
     "the unfinished part.]")
-_INCOMPLETE_SUMMARY_NOTE = (
-    "[INCOMPLETE — subagent stopped before finishing; the summary below "
-    "may be incomplete. Verify before relying on it, or re-dispatch "
-    "the unfinished part.]")
 
 
 def _is_truncated(entry: dict) -> bool:
     return bool(entry.get("truncated") or entry.get("exit_reason") == "max_iterations")
-
-
-def _is_incomplete(entry: dict) -> bool:
-    return entry.get("exit_reason") == "incomplete"
 
 
 # Tag syntax only, in any casing: a path or name such as ``test_subagent_results.py`` stays as written.
@@ -354,23 +346,20 @@ def _format_batch_delegation(evt: dict, deleg_id: str, completed_at: float) -> s
     # delegation model fails every task identically and must not stay buried.
     lines += _notice_lines(results)
     for r in sorted(results, key=lambda x: x.get("task_index", 0)):
-        idx, r_truncated, r_incomplete = r.get("task_index", 0), _is_truncated(r), _is_incomplete(r)
+        idx, r_truncated = r.get("task_index", 0), _is_truncated(r)
         r_status, r_summary, r_error = r.get("status", "?"), r.get("summary"), r.get("error")
         r_goal = goals[idx] if idx < len(goals) else r.get("goal", "")
         r_schema = _schema_lines(r, r_status)
-        icon = "⚠" if r_truncated or r_incomplete or r_schema else ("✓" if r_status in _DONE else "✗")
-        stop_tag = (", TRUNCATED: hit max_iterations — work may be incomplete" if r_truncated
-                    else ", INCOMPLETE: stopped before finishing — work may be incomplete" if r_incomplete else "")
+        icon = "⚠" if r_truncated or r_schema else ("✓" if r_status in _DONE else "✗")
         header = (f"--- {icon} TASK {idx + 1}/{n}" + (f": {r_goal}" if r_goal else "") + f"  (status={r_status}"
                   + (f", api_calls={r['api_calls']}" if r.get("api_calls") else "")
                   + (f", {r['duration_seconds']}s" if r.get("duration_seconds") is not None else "")
-                  + stop_tag + (", SCHEMA INVALID" if r_schema else ""))
+                  + (", TRUNCATED: hit max_iterations — work may be incomplete" if r_truncated else "")
+                  + (", SCHEMA INVALID" if r_schema else ""))
         lines += ["", header + ") ---", *r_schema]
         if r_status in _DONE and r_summary:
             if r_truncated:
                 lines.append(_TRUNCATED_SUMMARY_NOTE)
-            elif r_incomplete:
-                lines.append(_INCOMPLETE_SUMMARY_NOTE)
             lines.append(_frame_subagent_text(r_summary))
         elif r_summary:
             if r_error:
@@ -416,7 +405,7 @@ def _format_async_delegation(evt: dict) -> str:
     if evt.get("is_batch") or isinstance(evt.get("results"), list):
         return _format_batch_delegation(evt, deleg_id, completed_at)
     status, summary, error = evt.get("status") or "completed", evt.get("summary"), evt.get("error")
-    truncated, incomplete = _is_truncated(evt), _is_incomplete(evt)
+    truncated = _is_truncated(evt)
     lines = _preamble(
         evt,
         f"[ASYNC DELEGATION COMPLETE — {deleg_id}]",
@@ -424,17 +413,14 @@ def _format_async_delegation(evt: dict) -> str:
         "have moved on since dispatching it; the full task source is below so "
         "you can act on the result or re-dispatch if things have changed.",
         completed_at, with_goal=True)
-    stop_tag = (" [TRUNCATED: hit max_iterations — work may be incomplete]" if truncated
-                else " [INCOMPLETE: stopped before finishing — work may be incomplete]" if incomplete else "")
     lines += _notice_lines([evt]) + [
         f"Status: {status}" + (f"   API calls: {evt['api_calls']}" if evt.get("api_calls") is not None else "")
-        + f"   Duration: {evt.get('duration_seconds', '?')}s" + stop_tag,
+        + f"   Duration: {evt.get('duration_seconds', '?')}s"
+        + (" [TRUNCATED: hit max_iterations — work may be incomplete]" if truncated else ""),
         "--- RESULT ---", *_schema_lines(evt, status)]
     if status in _DONE and summary:
         if truncated:
             lines.append(_TRUNCATED_SUMMARY_NOTE)
-        elif incomplete:
-            lines.append(_INCOMPLETE_SUMMARY_NOTE)
         # A manual cron run's text is Hermes' own run report (tools/cronjob_tools.py), not a child's summary.
         lines.append(summary if evt.get("role") == "cron_run" else _frame_subagent_text(summary))
     else:
@@ -461,7 +447,7 @@ def async_delegation_display_text(evt: dict) -> str:
                      "unknown": "Unknown", "rejected": "Failed"}
     for result in results:
         status = result.get("status") or ("failed" if result.get("error") else "completed")
-        label = ("Incomplete" if _is_truncated(result) or _is_incomplete(result) else "Completed") if status in _DONE else (
+        label = ("Incomplete" if _is_truncated(result) else "Completed") if status in _DONE else (
             status_labels.get(status, "Incomplete"))
         labels.append(label)
         index = result.get("task_index", 0)
@@ -485,14 +471,6 @@ PROCESS_COMPLETE_DISPLAY_KIND = "process_complete"
 def _short_command(command) -> str:
     cmd = " ".join(str(command or "").split())
     return cmd[:77] + "..." if len(cmd) > 80 else cmd
-
-
-def _notice_command(command, head: int = 400, tail: int = 200) -> str:
-    # Every heartbeat/match/exit notice repeats the command: keep its start and end, not all of it.
-    cmd = str(command)
-    if len(cmd) <= head + tail + 40:
-        return cmd
-    return f"{cmd[:head]} ...({len(cmd) - head - tail} chars omitted)... {cmd[-tail:]}"
 
 
 def process_completion_display_text(events: list) -> str:
@@ -695,7 +673,7 @@ def format_process_notification(evt: dict) -> str | None:
         return _format_async_delegation(evt)
     if (kind := WAKE_NOTICE_KINDS.get(evt_type)) is not None:
         return kind.render(evt)
-    _sid, _cmd = evt.get("session_id", "unknown"), _notice_command(evt.get("command", "unknown"))
+    _sid, _cmd = evt.get("session_id", "unknown"), evt.get("command", "unknown")
     _attribution = _delegation_attribution_line(evt)
     if evt.get("handoff_note"):
         _attribution = f"Handed off to you by a subagent before it finished. Purpose: {evt['handoff_note']}"
