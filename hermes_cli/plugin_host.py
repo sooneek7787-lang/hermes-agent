@@ -31,6 +31,7 @@ import importlib
 import itertools
 import logging
 import os
+import queue
 import secrets
 import subprocess
 import sys
@@ -106,6 +107,9 @@ class PluginHost:
         self._load_ids = itertools.count(1)
         # Contexts whose ``unload`` is still running in the host: their cleanup may use them until it returns.
         self._retiring: dict[tuple[str, int], Any] = {}
+        # Contexts of unloaded loads whose objects Hermes still holds: those may use them until the last is released.
+        self._held: dict[tuple[str, int], Any] = {}
+        self._wake: Optional[queue.SimpleQueue] = None  # a finalizer may put here: its put() is reentrant
         from hermes_cli.plugin_sdk.dashboard import HostedDashboards
         self._dashboards = HostedDashboards(manager, self._contexts, self._loads)
         self._handles: dict[int, Any] = {}
@@ -255,6 +259,8 @@ class PluginHost:
                               context_for_origin=self._context_for_origin).start()
             self._proc, self._channel = proc, channel
             self._releases = []
+            self._held.clear()
+            self._wake = None
         try:
             self.info = channel.call("hello", {}, timeout=_START_TIMEOUT_SECS)
         except Exception as exc:
@@ -275,6 +281,8 @@ class PluginHost:
                 f"its plugins automatically" if code is not None else "the plugin host is not running")
 
     def _on_channel_close(self, generation: int, reason: str) -> None:
+        if (wake := self._wake) is not None:
+            wake.put(None)
         if self._stopping or generation != self._generation:
             return  # a deliberate shutdown, or a late close from a host already replaced
         culprit = self._loading
@@ -324,6 +332,7 @@ class PluginHost:
             # lets the interpreter exit even when we can no longer send it a shutdown RPC.
             channel.close("shutdown")
         self._retiring.clear()
+        self._held.clear()
         if proc is not None:
             try:
                 proc.wait(timeout=_SHUTDOWN_GRACE_SECS)
@@ -562,20 +571,23 @@ class PluginHost:
         if channel is None or channel.closed_reason is not None:
             return
         if ctx is not None and load is not None:
-            self._retiring[plugin_key, load] = ctx
+            self._retiring[plugin_key, load] = self._held[plugin_key, load] = ctx
+        reply: dict[str, Any] = {}
         try:
-            errors = (channel.call("unload", {"plugin_key": plugin_key}) or {}).get("errors") or []
+            reply = channel.call("unload", {"plugin_key": plugin_key}) or {}
         finally:
             self._retiring.pop((plugin_key, load), None)
-        for error in errors:
-            logger.warning("Plugin '%s' on_unload callback failed in the plugin host: %s", plugin_key, error)
-
-    def drop_stopped(self) -> None:
-        """After a sweep, or the unload of one plugin: the plugins that are not loaded now were stopped."""
-        channel = self._channel
-        if self._held and channel is not None and channel.closed_reason is None:
-            for plugin_key, load in channel.call("drop_stopped", {}) or ():
+            for handle_id, handle in list(self._handles.items()):
+                if handle.plugin_key == plugin_key:  # released by this unload; it would keep its provider alive
+                    self._handles.pop(handle_id, None)
+            if not reply.get("held"):
                 self._held.pop((plugin_key, load), None)
+        if self._held and self._wake is None:
+            self._wake = queue.SimpleQueue()
+            threading.Thread(target=self._send_releases, args=(channel, self._wake), daemon=True,
+                             name="plugin-host-release").start()
+        for error in reply.get("errors") or []:
+            logger.warning("Plugin '%s' on_unload callback failed in the plugin host: %s", plugin_key, error)
 
     def _send_releases(self, channel: Channel, wake: queue.SimpleQueue) -> None:
         """Tell the host at once when Hermes lets go of an object, not with the next call: letting go of an
@@ -606,9 +618,7 @@ class PluginHost:
                 raise PluginHostUnavailable("not started")
             if generation is not None and generation != self._generation:
                 raise PluginHostUnavailable("this object belonged to a plugin host process that has exited")
-            if self._releases:
-                released, self._releases = self._releases, []
-                channel.call("release", {"refs": released}, timeout=timeout)
+            self._flush_releases(channel, timeout)
             if before_send is not None:
                 before_send()
             timeout = max(0, deadline - time.monotonic()) if deadline is not None else None
@@ -617,11 +627,10 @@ class PluginHost:
         except PluginHostUnavailable as exc:
             raise PluginHostUnavailable(self._exit_reason()) from exc
 
-    def _release(self, generation: int, ref: int, collected: bool = True) -> None:
-        """Finalizer of an object proxy (any thread, GC time): queue only (see ``_send_releases``). Not *collected*:
-        Hermes is done with the object, which someone may still call until its plugin's load is unloaded."""
+    def _release(self, generation: int, ref: int) -> None:
+        """Finalizer of an object proxy (any thread, GC time): queue only (see ``_send_releases``)."""
         if generation == self._generation:
-            self._releases.append((ref, collected))
+            self._releases.append(ref)
             if (wake := self._wake) is not None:
                 wake.put(None)
 
@@ -777,6 +786,9 @@ class PluginHost:
         retiring = self._retiring.get((plugin_key, load))
         if retiring is not None:
             return retiring, True, True
+        held = self._held.get((plugin_key, load))
+        if held is not None:
+            return held, True, False
         ctx = self._contexts.get(plugin_key)
         if ctx is None and plugin_key.startswith(self._dashboards.PREFIX):
             raise RuntimeError(DISPOSED_ERROR)
@@ -791,9 +803,10 @@ class PluginHost:
         ctx, live, retiring = self._plugin_ctx(params)
         method = str(params.get("method") or "")
         # register() may already be running when its deadline expires. Its remote context
-        # must not register against a later load of the same plugin. Cleanup may still use the ctx, but
-        # what it registers would outlive the load: its registrations are already being released.
-        if not live or (retiring and (method.startswith("register_") or method == "subscribe")):
+        # must not register against a later load of the same plugin. Cleanup, and an object still held, may
+        # use the ctx, but what they register would outlive the load: its registrations are already released.
+        unloaded = retiring or (params.get("plugin"), params.get("load")) in self._held
+        if not live or (unloaded and (method.startswith("register_") or method == "subscribe")):
             return None
         if (method.startswith("_") or method in HOST_UNSUPPORTED_CTX_METHODS
                 or method in HOST_SKIPPED_CTX_METHODS or method in {"on_unload", "spawn_task"}):
@@ -833,9 +846,9 @@ class PluginHost:
         this was forwarded, unless that load is the plugin's current one and ``plugin_id`` is its own."""
         from hermes_cli.plugin_events import emit_plugin_session_event
         plugin = str(params.get("plugin") or "")
-        ctx = self._contexts.get(plugin)
-        if ctx is None or getattr(ctx, "plugin_id", None) != params.get("plugin_id") \
-                or params.get("load") != self._loads.get(plugin):
+        load = params.get("load")
+        ctx = self._held.get((plugin, load)) or (self._contexts.get(plugin) if load == self._loads.get(plugin) else None)
+        if ctx is None or getattr(ctx, "plugin_id", None) != params.get("plugin_id"):
             logger.warning("Plugin host session event %r refused: sender %r (load %r) is not that loaded plugin",
                            params.get("plugin_id"), params.get("plugin"), params.get("load"))
             return False
@@ -971,6 +984,7 @@ class _ObjectSlot:
 
     def __init__(self, host: PluginHost, ref: dict[str, Any], reload: Optional[Callable[[], dict[str, Any]]]):
         self._host, self._reload = host, reload
+        self.owner = ref.get("owner")  # the plugin and load that handed it out
         self.ref, self.generation = int(ref["__object__"]), int(ref.get("generation") or host._generation)
         self._finalizer: Optional[weakref.finalize] = None
         self._proxy: Optional[weakref.ref] = None
@@ -990,8 +1004,9 @@ class _ObjectSlot:
                 self.track(proxy)
         return self.ref, self.generation
 
-    def let_go(self) -> None:
-        self._host._release(self.generation, self.ref, collected=False)
+    def release(self) -> None:
+        if self._finalizer is not None:
+            self._finalizer()
 
     def retired(self) -> bool:
         """The plugin was reloaded, disabled or removed since it made this object, or its host process ended. Not
@@ -1067,11 +1082,11 @@ def is_retired_object(obj: Any) -> bool:
     return is_hosted_object(obj) and type(obj).__hermes_plugin_host_ref__.retired()
 
 
-def let_go_of_object(obj: Any) -> None:
-    """Hermes is done with *obj*: from now on it does not keep its load, and that load's services, past an
-    unload. Until then a reply still being written can go out through it."""
-    if is_hosted_object(obj):
-        type(obj).__hermes_plugin_host_ref__.let_go()
+def release_retired_object(obj: Any) -> None:
+    """Let go of *obj*, which nothing will use again, now rather than when its last holder is collected: that
+    ends the services of the load it came from. An object of the plugin's current load stays usable."""
+    if is_retired_object(obj):
+        type(obj).__hermes_plugin_host_ref__.release()
 
 
 def _run_on_gateway_loop(coro: Any) -> Any:

@@ -68,6 +68,7 @@ class Courier:
     accepts = True
 
     def __init__(self, services):
+        self.services = services
         self.inbox = asyncio.Queue()
         self.listener = None
         live.add(self)
@@ -106,6 +107,9 @@ class Courier:
         return Receipt(True, message_id=f'{os.getpid()}:{id(self)}:{message.thread_id}:{message.text}')
 
     async def get_chat_info(self, chat_id):
+        if chat_id == 'state':
+            self.services.state.set('seen', (self.services.state.get('seen') or 0) + 1)
+            return ChatInfo(str(self.services.state.get('seen')), 'group')
         names = {'log': ','.join(log), 'live': str(len(live))}
         return ChatInfo(names.get(chat_id, 'Room ' + chat_id), 'group')
 
@@ -232,16 +236,6 @@ def test_a_connected_hosted_transport_outlives_a_plugin_reload(install):
         assert list(host._held) == [("courier", first_load)]
         await adapter.disconnect()
         await async_wait_until(lambda: not host._held, what="the old load ended with its last object")
-        refused = _adapter()  # referenced below as the gateway's retry queue may do
-        refused.transport.accepts = False
-        assert not await refused.connect()
-        await refused.disconnect()  # what the gateway does after a failed connect
-        assert (await refused.send("room", "last words")).success  # until its load is unloaded
-        plugins.discover_plugins(force=True)
-        await async_wait_until(lambda: not host._held, what="no load is kept for a transport that never connected")
-        with pytest.raises(LookupError, match="was released"):
-            await refused.send("room", "late")
-        assert await _adapter().connect()
 
     asyncio.run(exercise())
 
