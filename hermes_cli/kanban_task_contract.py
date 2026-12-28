@@ -35,7 +35,9 @@ _LABELS = REQUIRED_FIELDS + ("BRIEF:",)
 def has_task_contract(body: object, *, decomposed_child: bool = False) -> bool:
     """True when ``body`` carries a ``## TASK CONTRACT`` section with both
     required fields filled — same-line value, or a non-empty continuation
-    line before the next label/heading.
+    line before the next label/heading. When the marker occurs more than
+    once, every section is checked and a single valid one is enough (stale
+    heading at the top plus the contract appended below, card t_485c49f0).
 
     ``decomposed_child`` exempts cards the kanban auto-decomposer fanned out
     from a triage root: their ``created`` event carries ``from_decompose_of``
@@ -50,16 +52,22 @@ def has_task_contract(body: object, *, decomposed_child: bool = False) -> bool:
         return False
     if CONTRACT_MARKER not in body:
         return False
-    section = body.split(CONTRACT_MARKER, 1)[1]
-    # The next top-level heading ends the contract section.
-    section = re.split(r"^## ", section, maxsplit=1, flags=re.MULTILINE)[0]
-    lines = []
-    for raw in section.splitlines():
-        s = raw.strip()
-        if s[:1] in ("-", "*", "+"):  # list-marker form: "- OUTPUT: ..."
-            s = s[1:].strip()
-        lines.append(s)
-    return all(_field_filled(lines, label) for label in REQUIRED_FIELDS)
+    # The marker can occur more than once in a body: a stale heading at the
+    # top plus the contract appended further down (observed 28.12 on card
+    # t_485c49f0). Scan the section after EVERY occurrence; True when any
+    # one of them carries both required fields.
+    for part in body.split(CONTRACT_MARKER)[1:]:
+        # The next top-level heading ends the contract section.
+        section = re.split(r"^## ", part, maxsplit=1, flags=re.MULTILINE)[0]
+        lines = []
+        for raw in section.splitlines():
+            s = raw.strip()
+            if s[:1] in ("-", "*", "+"):  # list-marker form: "- OUTPUT: ..."
+                s = s[1:].strip()
+            lines.append(s)
+        if all(_field_filled(lines, label) for label in REQUIRED_FIELDS):
+            return True
+    return False
 
 
 def _field_filled(lines: list[str], label: str) -> bool:
