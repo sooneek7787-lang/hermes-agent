@@ -1,0 +1,227 @@
+"""``/agents`` shows the caller's own session; ``--all`` widens it for a configured admin only.
+
+The real handler reads the real process registry and the real delegation registry, and the admin
+check is the real slash-access policy of the caller's platform.
+"""
+
+import asyncio
+import threading
+import time
+from pathlib import Path
+from types import SimpleNamespace
+
+import pytest
+
+from agent.i18n import t
+from agent.subagents import background as delegations
+from gateway.config import GatewayConfig, Platform, PlatformConfig
+from gateway.platforms.event import MessageEvent
+from gateway.session import SessionSource, build_session_key
+from gateway.session_identity import RoutingIdentity
+from terminal_backends.process_registry import ProcessSession, process_registry
+from tests.gateway.test_detached_conversation_lifecycle import _moved_on
+
+_ADMIN, _MEMBER = "111", "222"
+
+
+def _source(user, platform=Platform.TELEGRAM, chat_type="dm", chat_id=None):
+    return SessionSource(platform=platform, user_id=user, chat_id=chat_id or user, chat_type=chat_type)
+
+
+_OTHERS = {
+    "member": _source(_MEMBER),
+    "matrix": _source("@bob:example.org", Platform.MATRIX, "group", "!room:example.org"),
+}
+
+
+@pytest.fixture
+def busy_runner(monkeypatch):
+    """A gateway where the admin's DM, the member's DM and a Matrix room each run an agent, a
+    background process and a background delegation, plus one ownerless async job."""
+    from gateway.run import GatewayRunner
+
+    runner = object.__new__(GatewayRunner)
+    runner.config = GatewayConfig(platforms={Platform.TELEGRAM: PlatformConfig(enabled=True, token="tok-TEST")})
+    delegations._reset_for_tests()
+    gate = threading.Event()
+    keys = {name: build_session_key(src) for name, src in {"admin": _source(_ADMIN), **_OTHERS}.items()}
+    runner._running_agents = {
+        key: SimpleNamespace(session_id=f"sid-{name}", model="m") for name, key in keys.items()}
+    monkeypatch.setattr(process_registry, "_running", {
+        f"proc-{name}": ProcessSession(id=f"proc-{name}", command=f"sleep {name}", session_key=key,
+                                       started_at=time.time())
+        for name, key in keys.items()})
+    monkeypatch.setattr(process_registry, "_refresh_detached_session", lambda session: session)
+    monkeypatch.setattr(process_registry, "_reconcile_local_exit", lambda session: None)
+    for name, key in keys.items():
+        result = delegations.dispatch_async_delegation(
+            goal=f"goal-{name}", context=None, toolsets=None, role="leaf", model="m", session_key=key,
+            max_async_children=5, runner=lambda: gate.wait(30) and {})
+        assert result["status"] == "dispatched"
+    runner._background_tasks = [SimpleNamespace(done=lambda: False)]
+    yield runner
+    gate.set()
+    deadline = time.monotonic() + 5
+    while delegations.active_count() and time.monotonic() < deadline:
+        time.sleep(0.02)
+    delegations._reset_for_tests()
+    while not process_registry.completion_queue.empty():
+        process_registry.completion_queue.get_nowait()
+
+
+def _set_admins(runner, admins):
+    runner.config.platforms[Platform.TELEGRAM].extra = {"allow_admin_from": admins} if admins else {}
+
+
+def _shown(text, name):
+    return [marker for marker in (f"sid-{name}", f"proc-{name}", f"goal-{name}") if marker in text]
+
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize("admins,command,user", [
+    ([], "/agents", _ADMIN), ([], "/agents --all", _ADMIN),
+    ([_ADMIN], "/agents", _ADMIN), ([_ADMIN], "/agents --all", _MEMBER),
+], ids=["no-admin-list", "no-admin-list-all", "admin-without-all", "member-all"])
+async def test_agents_shows_only_the_callers_session(busy_runner, admins, command, user):
+    _set_admins(busy_runner, admins)
+    text = await busy_runner._handle_agents_command(MessageEvent(text=command, source=_source(user)))
+
+    own, other = ("admin", "member") if user == _ADMIN else ("member", "admin")
+    assert len(_shown(text, own)) == 3
+    assert _shown(text, other) == [] and _shown(text, "matrix") == []
+    assert build_session_key(_source(_MEMBER if user == _ADMIN else _ADMIN)) not in text
+    assert t("gateway.agents.active_agents", count=1) in text
+    assert t("gateway.agents.async_jobs", count="").strip() not in text  # an ownerless count is not this chat's
+    assert (t("gateway.resume.all_requires_admin") in text) is ("--all" in command)
+
+
+@pytest.mark.asyncio
+async def test_agents_in_an_idle_chat_says_nothing_is_running(busy_runner):
+    """Work of other chats, the ownerless async job included, does not show even as "not idle"."""
+    text = await busy_runner._handle_agents_command(MessageEvent(text="/agents", source=_source("333")))
+    assert t("gateway.agents.none") in text
+
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize("command", ["/agents --all", "/tasks \u2014all"], ids=["plain", "alias-ios-dash"])
+async def test_agents_all_shows_every_chat_to_a_configured_admin(busy_runner, command):
+    _set_admins(busy_runner, [_ADMIN])
+    text = await busy_runner._handle_agents_command(MessageEvent(text=command, source=_source(_ADMIN)))
+
+    assert all(len(_shown(text, name)) == 3 for name in ("admin", "member", "matrix"))
+    assert t("gateway.agents.async_jobs", count=1) in text
+    assert t("gateway.resume.all_requires_admin") not in text
+    # A Matrix key names the room, so it is fingerprinted even in a Telegram reply.
+    assert "!room:example.org" not in text and "sha256:" in text
+
+
+def _via(source, bot, runtime):
+    """*source* as the bot of profile *bot* received it, its turns running in profile *runtime*."""
+    source._identity = RoutingIdentity(transport_profile=bot, runtime_profile=runtime,
+                                       authorization_home=Path("/none"), runtime_home=Path("/none"))
+    return source
+
+
+def _multiplexed(runner, monkeypatch, *, primary, admins):
+    """One process per profile (the primary's and beta's), one ownerless async job; *admins* are the profiles
+    listing the admin."""
+    def config(profile):
+        extra = {"allow_admin_from": [_ADMIN if profile in admins else "999"]}
+        return GatewayConfig(multiplex_profiles=True, platforms={
+            Platform.TELEGRAM: PlatformConfig(enabled=True, token="tok-TEST", extra=extra)})
+    runner.config, runner._primary_profile_name = config(primary), primary
+    runner._profile_configs = {"beta": config("beta")}
+    keys = {name: build_session_key(_source(_MEMBER), profile=name) for name in (primary, "beta")}
+    runner._running_agents = {key: SimpleNamespace(session_id=f"sid-{name}", model="m") for name, key in keys.items()}
+    monkeypatch.setattr(process_registry, "_running", {
+        f"proc-{name}": ProcessSession(id=f"proc-{name}", command="sleep", session_key=key, started_at=time.time())
+        for name, key in {**keys, "handed-beta": "sid-beta", "unknown": "sid-gone"}.items()})
+
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize("primary", ["default", "coder"])
+@pytest.mark.parametrize("runtime", ["beta", "primary"])
+async def test_agents_all_stays_in_the_profile_whose_admin_list_was_read(busy_runner, monkeypatch, primary, runtime):
+    """An admin of beta only: neither beta's own chats nor one ``profile_routes`` runs in the primary
+    profile may list the primary's work or the ownerless jobs."""
+    _multiplexed(busy_runner, monkeypatch, primary=primary, admins={"beta"})
+    source = _via(_source(_ADMIN), "beta", primary if runtime == "primary" else "beta")
+    text = await busy_runner._handle_agents_command(MessageEvent(text="/agents --all", source=source))
+
+    assert _shown(text, "beta") == ["sid-beta", "proc-beta"] and "proc-handed-beta" in text
+    assert _shown(text, primary) == [] and "proc-unknown" not in text
+    assert t("gateway.agents.async_jobs", count=0) in text
+
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize("pinned", [True, False])
+@pytest.mark.parametrize("primary", ["default", "coder"])
+async def test_agents_all_for_an_admin_of_the_primary_profile(busy_runner, monkeypatch, primary, pinned):
+    _multiplexed(busy_runner, monkeypatch, primary=primary, admins={primary})
+    source = _via(_source(_ADMIN), primary, primary) if pinned else _source(_ADMIN)
+    text = await busy_runner._handle_agents_command(MessageEvent(text="/agents --all", source=source))
+
+    assert _shown(text, primary) == [f"sid-{primary}", f"proc-{primary}"] and _shown(text, "beta") == []
+    assert t("gateway.agents.async_jobs", count=1) in text
+
+
+@pytest.mark.asyncio
+async def test_agents_lists_a_process_a_subagent_handed_to_the_chats_agent(busy_runner):
+    """A handoff keys the process by the parent's session id, not by the chat's route."""
+    assert process_registry.transfer_ownership(
+        "proc-admin", from_owner="", to_owner="sid-admin", to_task_id="sid-admin", to_session_key="sid-admin")
+    for user, listed in ((_ADMIN, True), (_MEMBER, False)):
+        text = await busy_runner._handle_agents_command(MessageEvent(text="/agents", source=_source(user)))
+        assert ("proc-admin" in text) is listed
+
+
+@pytest.mark.asyncio
+async def test_agents_lists_a_bg_run_and_its_processes_in_the_chat_that_started_it(busy_runner, monkeypatch):
+    started = {}
+    release = asyncio.Event()
+
+    async def run(_prompt, _source, task_id, **_kwargs):
+        monkeypatch.setitem(process_registry._running, "proc-bg", ProcessSession(
+            id="proc-bg", command="make", session_key=task_id, started_at=time.time()))
+        started["id"] = task_id
+        await release.wait()
+
+    busy_runner._background_tasks = set()
+    monkeypatch.setattr(busy_runner, "_run_background_task", run, raising=False)
+    monkeypatch.setattr(busy_runner, "_reply_anchor_for_event", lambda _event: None, raising=False)
+    await busy_runner._handle_background_command(MessageEvent(text="/bg build it", source=_source("333")))
+    await asyncio.sleep(0)
+    assert started
+    own = await busy_runner._handle_agents_command(MessageEvent(text="/agents", source=_source("333")))
+    other = await busy_runner._handle_agents_command(MessageEvent(text="/agents", source=_source(_MEMBER)))
+    release.set()
+    await asyncio.gather(*busy_runner._background_tasks)
+
+    assert "proc-bg" in own and t("gateway.agents.async_jobs", count=1) in own
+    assert "proc-bg" not in other and t("gateway.agents.async_jobs", count=1) not in other
+
+
+@pytest.mark.asyncio
+async def test_agents_lists_what_an_app_started_on_the_conversation_the_chat_resumed(monkeypatch):
+    """The app's work on a conversation the chat had left keeps that conversation's detached key. The chat
+    lists it once ``/resume`` brings the conversation back, and not while it is on another one."""
+    runner, adapter, authority, source, sent, _ran, _gates, lane, ref = await _moved_on(monkeypatch)
+    from tests.gateway.test_authority_lane_moves_on import _chat
+    detached = authority.sessions[ref.session_id].route
+    assert detached != lane
+    runner._running_agents[detached] = SimpleNamespace(session_id="sid-app", model="m")
+    monkeypatch.setattr(process_registry, "_running", {
+        f"proc-{name}": ProcessSession(id=f"proc-{name}", command="make", session_key=key, started_at=time.time())
+        for name, key in {"app": detached, "handed": ref.session_id}.items()})
+    monkeypatch.setattr(process_registry, "_refresh_detached_session", lambda session: session)
+    monkeypatch.setattr(process_registry, "_reconcile_local_exit", lambda session: None)
+    monkeypatch.setattr(delegations, "list_async_delegations", lambda: [
+        {"delegation_id": "goal-app", "status": "running", "session_key": detached}])
+
+    async def listed():
+        text = await runner._handle_agents_command(MessageEvent(text="/agents", source=source))
+        return [marker for marker in ("sid-app", "proc-app", "goal-app", "proc-handed") if marker in text]
+    assert await listed() == []
+    await _chat(adapter, source, sent, "/resume First chat")
+    assert await listed() == ["sid-app", "proc-app", "goal-app", "proc-handed"]
+    runner._running_agents.pop(detached)
