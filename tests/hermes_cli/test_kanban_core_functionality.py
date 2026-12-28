@@ -21,6 +21,7 @@ from hermes_cli import kanban_db_connect as kbc
 from hermes_cli import kanban_db_notify as kbn
 from hermes_cli import kanban_db_dispatch as kbd
 from hermes_cli import kanban_db_workspace as kbw
+from hermes_cli.kanban_task_contract import has_task_contract
 
 
 # ---------------------------------------------------------------------------
@@ -1404,3 +1405,55 @@ def test_dead_worker_reap_reads_the_log_of_the_dispatching_board(kanban_home):
         assert "no reassignment operation" in (task.last_failure_error or "")
     finally:
         conn.close()
+
+
+# ---------------------------------------------------------------------------
+# Task-contract gate: duplicate markers
+# ---------------------------------------------------------------------------
+
+
+class TestDuplicateContractMarkers:
+    """A card body can carry the ``## TASK CONTRACT`` marker more than once:
+    a stale heading left at the top of the body plus the real contract
+    appended further down (observed 28.12 on card t_485c49f0). The gate must
+    scan EVERY marker section, not just the one after the first marker —
+    otherwise the stale-heading card fails with contract_missing and is
+    bounced to triage even though a valid contract is present."""
+
+    def test_two_markers_fields_in_second_section_pass(self):
+        body = (
+            "goal text\n"
+            "\n"
+            "## TASK CONTRACT\n"
+            "stale heading, no fields here\n"
+            "\n"
+            "## WORK LOG\n"
+            "stuff happened\n"
+            "\n"
+            "## TASK CONTRACT\n"
+            "- OUTPUT: /home/soonnek/.hermes/cache/reports/out.md\n"
+            "- ACCEPTANCE: file exists and has >= 3 sections\n"
+        )
+        assert has_task_contract(body)
+
+    def test_two_markers_no_fields_anywhere_fail(self):
+        body = (
+            "## TASK CONTRACT\n"
+            "TBD\n"
+            "\n"
+            "## NOTES\n"
+            "more TBD\n"
+            "\n"
+            "## TASK CONTRACT\n"
+            "still TBD\n"
+        )
+        assert not has_task_contract(body)
+
+    def test_single_marker_with_fields_pass(self):
+        # Regression: the common one-marker shape must keep passing.
+        body = "## TASK CONTRACT\n- OUTPUT: /tmp/a.md\n- ACCEPTANCE: ok\n"
+        assert has_task_contract(body)
+
+    def test_no_marker_fails(self):
+        # Regression: a contract-less body must keep failing.
+        assert not has_task_contract("just do the thing")
