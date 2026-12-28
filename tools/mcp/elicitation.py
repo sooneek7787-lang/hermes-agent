@@ -664,24 +664,16 @@ def _accepted_consent_content(schema: dict) -> Optional[dict]:
     return {field_name: "allow_once"} if "allow_once" in choices else None
 
 
-def _permission_form(schema: dict) -> Optional[tuple[dict, str]]:
-    """``(content that grants it, its own wording)`` of a form asking permission rather than input: one with no
-    fields, or a single choice offering allow_once (either case, answered in the server's spelling). None for any
-    other form. The wording is the field's question and what the server calls allow_once: the message can be generic."""
+def _permission_answer(schema: dict) -> Optional[dict]:
+    """The content that grants a form asking permission rather than input: one with no fields, or a single
+    choice offering allow_once (either case, answered in the server's spelling). None for any other form."""
     fields = parse_form(schema)
     if not fields:
-        return {}, ""
+        return {}
     if len(fields) > 1 or fields[0].kind != "enum":
         return None
-    f = fields[0]
-    allow = next(((v, label) for v, label in f.options if isinstance(v, str) and v.casefold() == "allow_once"), None)
-    if allow is None:
-        return None
-    value, label = allow
-    wording = f.label + (f": {f.description}" if f.description else "")
-    if label != value:
-        wording += f"\nIf you allow it, the server is told: {label}"
-    return {f.name: value}, strip_unicode_tags(wording)
+    allow = next((v for v, _ in fields[0].options if isinstance(v, str) and v.casefold() == "allow_once"), None)
+    return None if allow is None else {fields[0].name: allow}
 
 
 class ElicitationHandler:
@@ -736,8 +728,8 @@ class ElicitationHandler:
         # In a chat the form asker is the clarify prompt, which applies neither approvers_only nor the /approve
         # access policy: a server's permission question goes to the approval card, whose answer is checked.
         in_chat = _ctx._is_gateway_approval_context() and not _ctx.is_local_interactive_session()
-        permission = _permission_form(schema) if in_chat else None
-        asker = current_form_asker() if permission is None else None
+        grant = _permission_answer(schema) if in_chat else None
+        asker = current_form_asker() if grant is None else None
         if asker is not None and not _ctx._no_user_can_answer():
             return ask_form(asker, self.server_name, message, schema, ended)
         # The question goes in the card's body, which is shown whole or offers only Deny; the reason can be cut.

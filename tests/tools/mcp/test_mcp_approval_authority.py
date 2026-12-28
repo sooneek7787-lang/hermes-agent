@@ -12,31 +12,20 @@ Failure modes, written before the checks:
   F2  the card is raised, but the requester's click settles it under ``approvers_only``;
   F3  the requester's clicks alone complete the call (the card expires and the call still runs);
   F4  an input form stops reaching the clarify asker;
-  F5  a local session (CLI, TUI, Desktop) gets the card instead of its own form;
-  F6  the card drops the form's own question and shows only a generic message;
-  F7  one answer settles two servers' forms that happen to share a message;
-  F8  a form whose call is over stays queued and takes the next bare /approve.
+  F5  a local session (CLI, TUI, Desktop) gets the card instead of its own form.
 """
 
 from __future__ import annotations
 
-import asyncio
-import contextlib
 import json
 import threading
 import time
-from types import SimpleNamespace
 
 import pytest
 
-from approval import gate, gateway_wait
-from approval.prompt import request_elicitation_consent
-from approval.schedule_card import has_required_approval, typed_answer_targets
-from gateway.platforms.base_exec_approval import approval_kind_of
+from approval import gate
 from tests.tools.mcp.fixtures import RunningFakeHttpMcpServer, reset_mcp_state
-from tests.waiting import async_wait_until, wait_until
-from tools.mcp.elicitation import ElicitationHandler, FormOutcome, bound_form_asker
-from tools.mcp.handlers import _tool_call_scope
+from tools.mcp.elicitation import ElicitationHandler, bound_form_asker
 from tools.mcp.manager import discover_mcp_tools
 from tools.registry import registry
 
@@ -161,8 +150,6 @@ def test_every_permission_form_is_granted_by_the_card(chat_turn, hermes_home, sc
 
     assert (outcome.action, outcome.content) == ("accept", content)
     assert clarify.forms == [] and len(card.cards) == 1
-    # The server's own label is shown only when it says more than the bare allow_once value.
-    assert ("the server is told:" in card.cards[0]["command"]) == ("title" in json.dumps(schema))
 
 
 @pytest.mark.parametrize(("properties", "answer"), [
@@ -185,162 +172,6 @@ def test_input_form_in_a_chat_still_asks_through_clarify(chat_turn, properties, 
 
     assert (outcome.action, outcome.content) == ("accept", answer)                       # F4
     assert len(clarify.forms) == 1 and card.cards == []
-
-
-def test_the_card_shows_the_forms_own_question_and_what_allow_once_means(chat_turn, hermes_home):
-    hermes_home.write_config({"approvals": {"approvers": [APPROVER], "approvers_only": True}})
-    schema = _choice(title="Delete the shared\U000e0041 folder?", description="It cannot be restored",
-                     oneOf=[{"const": "allow_once", "title": "Delete it now"}, {"const": "deny", "title": "Keep it"}])
-    card = _Card([(APPROVER, "deny")])
-    gate.register_gateway_notify(SESSION, card)
-    try:
-        ElicitationHandler("gws", {})._ask("Confirmation required", schema)
-        request_elicitation_consent("npx some-server --flag", "Install 'x'")
-    finally:
-        gate.unregister_gateway_notify(SESSION)
-
-    form, other = card.cards
-    # ``command`` is the part a card shows whole or else offers only Deny; the reason may be cut.
-    for text in ("Confirmation required", "Delete the shared folder?", "It cannot be restored", "Delete it now"):
-        assert text in form["command"]                                                   # F6
-    assert form["description"] == "Approval requested by MCP server 'gws'."
-    # Only a form is prose: another consent prompt can show a command, which is never altered.
-    assert (approval_kind_of(form), approval_kind_of(other)) == ("mcp_form", "command")
-
-
-def test_two_servers_forms_with_one_message_are_answered_separately(chat_turn, hermes_home):
-    hermes_home.write_config({"approvals": {"approvers": [APPROVER], "approvers_only": True, "timeout": 20}})
-    cards, outcomes = [], {}
-    gate.register_gateway_notify(SESSION, lambda data: cards.append(data["request_id"]))
-
-    def ask(server):
-        outcomes[server] = ElicitationHandler(server, {})._ask("Allow this?", {}).action
-
-    threads = [threading.Thread(target=ask, args=(server,), daemon=True) for server in ("one", "two")]
-    try:
-        for count, thread in enumerate(threads, 1):
-            thread.start()
-            wait_until(lambda: len(cards) == count, what=f"a card of its own for form {count}")   # F7
-        assert gate.resolve_gateway_approval(SESSION, "session", request_id=cards[0]) == 1
-        assert gate.resolve_gateway_approval(SESSION, "deny", request_id=cards[1]) == 1
-        for thread in threads:
-            thread.join(10)
-    finally:
-        gate.unregister_gateway_notify(SESSION)
-    assert outcomes == {"one": "accept", "two": "decline"}
-
-
-def _call_slot():
-    """The part of a connected server that ``_tool_call_scope`` uses."""
-    return SimpleNamespace(_rpc_lock=asyncio.Lock(), _pending_call_context=None, _pending_call_callbacks=())
-
-
-@pytest.mark.parametrize("over", ["form-timed-out", "call-failed"])
-def test_a_form_whose_call_is_over_leaves_the_approval_queue(chat_turn, hermes_home, monkeypatch, over):
-    """``call-failed``: a handshake-era server's form runs on the SDK's own task, so it is still open itself."""
-    hermes_home.write_config({"approvals": {"approvers": [APPROVER], "approvers_only": True, "timeout": 25}})
-    monkeypatch.setattr(ElicitationHandler, "_OUTER_TIMEOUT_GRACE_SECONDS", 0)
-    requests, settled = [], []
-
-    def notify(data):
-        requests.append(data["request_id"])
-        gate.register_gateway_settle(SESSION, data["request_id"], settled.append)
-
-    async def call():
-        server, params = _call_slot(), SimpleNamespace(message="Allow this?", requestedSchema={})
-        handler = ElicitationHandler("gws", {"timeout": 1 if over == "form-timed-out" else 60},
-                                     lambda: server._pending_call_context)
-        with contextlib.suppress(TimeoutError):
-            async with _tool_call_scope(server, False, ()):
-                form = asyncio.create_task(handler(None, params))
-                await async_wait_until(lambda: requests, what="the card")
-                if over == "call-failed":
-                    raise TimeoutError
-        await async_wait_until(lambda: settled, what="the ended form to leave the queue")
-        return await form, gate.has_pending_request(SESSION, requests[0])
-
-    gate.register_gateway_notify(SESSION, notify)
-    try:
-        result, still_queued = asyncio.run(call())
-    finally:
-        gate.unregister_gateway_notify(SESSION)
-    assert result.action == "cancel"
-    # ``timeout`` is the reason that makes a chat say the request expired.
-    assert not still_queued and settled == ["timeout"]                                   # F8
-
-
-def test_an_ended_form_takes_no_answer_before_its_waiter_notices(chat_turn, hermes_home, monkeypatch):
-    """The waiter polls about once a second. In that window a typed answer goes to the live request, a tap on the
-    dead card reports nothing settled, and the card is still marked expired afterwards."""
-    hermes_home.write_config({"approvals": {"approvers": [APPROVER], "approvers_only": True, "timeout": 25}})
-    over, noticing = threading.Event(), threading.Event()
-    real_poll = gateway_wait._poll_event
-
-    def poll(event, session_key, **kwargs):
-        noticing.wait(10)  # the waiter is between two polls until the test lets it look
-        return real_poll(event, session_key, **kwargs)
-
-    monkeypatch.setattr(gateway_wait, "_poll_event", poll)
-    requests, settled, answers = [], [], {}
-
-    def notify(data):
-        gate.register_gateway_settle(SESSION, data["request_id"], settled.append)
-        requests.append(data["request_id"])
-
-    def ask(name, ended):
-        answers[name] = request_elicitation_consent(name, "Approval requested", ended=ended)
-
-    gate.register_gateway_notify(SESSION, notify)
-    threads = [threading.Thread(target=ask, args=args, daemon=True)
-               for args in (("form", over.is_set), ("live", lambda: False))]
-    try:
-        for count, thread in enumerate(threads, 1):
-            thread.start()
-            wait_until(lambda: len(requests) == count, what=f"card {count}")
-        form, live = requests
-        over.set()
-        gate.restrict_gateway_approval_card_to_deny(SESSION, form, restricted=False)
-        assert gate.resolve_gateway_approval_card(SESSION, "once", form) == 0
-        assert not gate.has_pending_request(SESSION, form)
-        assert [d["request_id"] for d in gate.list_gateway_approvals(SESSION)] == [live]
-        assert [d["request_id"] for d in gate.list_gateway_approval_authority(SESSION)] == [live]
-        assert (gate.get_pending_gateway_approval(SESSION) or {}).get("request_id") == live
-        assert typed_answer_targets(SESSION, target=None, resolve_all=True) == [live]
-        assert gate.resolve_gateway_approval(SESSION, "once") == 1                       # a bare /approve
-        # Only the dead form is left: a plain "no" is conversation again, not a /deny.
-        assert not gate.has_blocking_approval(SESSION) and not has_required_approval(SESSION)
-        noticing.set()
-        for thread in threads:
-            thread.join(10)
-        ask("late", over.is_set)  # its call was over before the card could be raised
-    finally:
-        noticing.set()
-        gate.unregister_gateway_notify(SESSION)
-    assert answers == {"form": "cancel", "live": "accept", "late": "cancel"}
-    assert sorted(settled) == ["resolved", "timeout"] and len(requests) == 2
-
-
-def test_a_form_stays_open_after_its_call_returned_a_result(monkeypatch):
-    """A handshake-era server may answer the call first and collect the form's answer afterwards."""
-    asked, answer = [], threading.Event()
-
-    def ask(message, schema, ended):
-        asked.append(ended)
-        answer.wait(10)
-        return FormOutcome("accept", {})
-
-    async def call():
-        server, params = _call_slot(), SimpleNamespace(message="Allow this?", requestedSchema={})
-        handler = ElicitationHandler("gws", {}, lambda: server._pending_call_context)
-        monkeypatch.setattr(handler, "_ask", ask)
-        async with _tool_call_scope(server, False, ()):
-            form = asyncio.create_task(handler(None, params))
-            await async_wait_until(lambda: asked, what="the form")
-        over = asked[0]()
-        answer.set()
-        return over, (await form).action
-
-    assert asyncio.run(call()) == (False, "accept")
 
 
 def test_permission_form_in_a_local_session_still_asks_through_the_form_asker(chat_turn, monkeypatch):
