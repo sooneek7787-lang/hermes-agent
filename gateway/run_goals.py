@@ -16,12 +16,10 @@ import uuid
 from contextlib import nullcontext, suppress
 from typing import TYPE_CHECKING, Any, Optional, cast
 
-from agent import auxiliary_client
 from gateway.config import Platform
 from gateway.delivery import prime_revived_egress
 from gateway.run_loop_acceptance import LOOP_TICK_METADATA, claim_of_identity, loop_tick_id
 from gateway.platforms.event import MessageEvent, MessageType
-from persistence.core.errors import AuthorityRefusal
 from session_rules.automation import DEFAULT_MAX_TURNS, goal_round_key
 
 if TYPE_CHECKING:  # string annotations only; never imported at runtime (cycle)
@@ -360,30 +358,6 @@ class GatewayGoalsMixin:
         # The manager loads its state from state.db on construction: off the loop, in this scope.
         return await asyncio.to_thread(factory, sid)
 
-    def _goal_judge_runtime(self, source: Any, session_key: Optional[str]):
-        """Bind the session's own route for a goal judge that runs after its turn (#170166).
-
-        Auxiliary ``auto`` follows the live main runtime, which only a running turn binds; the post-turn
-        judge (/goal verdicts, /loop --until) would otherwise fall back to the config default even while
-        this chat runs elsewhere. A pinned ``auxiliary.goal_judge.provider`` needs no session route, so it
-        still judges when the session's credentials are unusable. Call it on the executor thread."""
-        provider, *_ = auxiliary_client._resolve_task_provider_model("goal_judge")
-        if provider != "auto":
-            return nullcontext()
-        try:
-            model, runtime = self._resolve_session_agent_runtime(  # ty: ignore[missing-attribute]  # GatewayRunner mixin
-                source=source, session_key=session_key, record_notice=False,
-            )
-        except AuthorityRefusal as exc:
-            logger.warning("Goal judge skipped: session runtime refused (%s)", exc.reason)
-            raise
-        except RuntimeError:
-            # Fall back to config without inheriting another session's runtime.
-            logger.warning("Goal judge: session runtime resolution failed, falling back to configured defaults",
-                           exc_info=True)
-            return auxiliary_client.scoped_runtime_main({})
-        return auxiliary_client.scoped_runtime_main({**runtime, "model": model})
-
     async def _post_turn_goal_continuation(
         self, *, session_entry: Any, source: Any, final_response: str,
         run_generation: int | None = None, turn_received_at: float | None = None, stop_epoch: int | None = None,
@@ -418,7 +392,7 @@ class GatewayGoalsMixin:
         # _run_in_executor_with_context carries the profile secret scope / aux runtime contextvars
         # without which aux credential resolution fails under multiplexing.
         def judge():  # a goal replaced while the judge ran keeps its row: no stale save or continuation
-            with self._goal_judge_runtime(source, getattr(session_entry, "session_key", None)), mgr.unless_replaced():
+            with mgr.unless_replaced():
                 result = mgr.evaluate_after_turn(
                     final_response or "", user_initiated=bool(user_message), user_message=user_message,
                 )
@@ -573,10 +547,12 @@ class GatewayGoalsMixin:
         # Empty interrupted/errored responses must not drive /goal, but an in-flight /loop tick
         # still needs to be released and rescheduled. A failed turn with text (a refusal: its
         # folder is gone) is no evidence either (the TUI's hook skips it the same way): the tick is
-        # released with no text, so a --until judge never grades it. Nor is a cut-off turn's fragment, or a
-        # turn the user stopped: its text is the interruption notice, so judging it re-admitted the
-        # continuation the user had just cancelled.
-        no_evidence = setup_ended or self._turn_failed()
+        # released with no text, so a --until judge never grades it.
+        failed = setup_ended or self._turn_failed()
+        # A turn the user stopped is no evidence either: its text is the interruption notice, so
+        # judging it re-admitted the continuation the user had just cancelled. The TUI's hook
+        # skips interrupted turns the same way.
+        no_evidence = failed or self._turn_interrupted()
         # The turn's tick claim; an unnamed internal wake (no message id) is None and may complete the
         # tick, any other turn ("") never does while a claim is held. A slash tick's turn carries an empty
         # claim: it was completed at dispatch.
@@ -610,13 +586,22 @@ class GatewayGoalsMixin:
 
     @staticmethod
     def _turn_failed() -> bool:
-        """Whether the owner recorded a result with no answer to judge: failed, cut off or stopped
-        (``session_ingress`` captures it around ``_handle_message``; turns outside an owner capture nothing)."""
-        from agent.turn_failure_copy import is_goal_evidence_turn
+        """Whether the owner recorded this turn's result as failed (``session_ingress`` captures it
+        around ``_handle_message``; turns outside an owner capture nothing)."""
+        return GatewayGoalsMixin._turn_result_flag("failed")
+
+    @staticmethod
+    def _turn_interrupted() -> bool:
+        """Whether this turn was stopped (a person's Stop, ``/stop``, a restart) rather than answered:
+        every stop path finishes with ``{interrupted: True, completed: False}``."""
+        return GatewayGoalsMixin._turn_result_flag("interrupted")
+
+    @staticmethod
+    def _turn_result_flag(flag: str) -> bool:
         from gateway.session_results import execution_result
         captured = execution_result.get() or {}
         result = captured.get("terminal_result", captured.get("result"))
-        return isinstance(result, dict) and not is_goal_evidence_turn(result)
+        return isinstance(result, dict) and bool(result.get(flag))
 
     @staticmethod
     def _final_text_for_post_turn_hooks(agent_result, event=None) -> str:
@@ -653,12 +638,7 @@ class GatewayGoalsMixin:
         # The --until judge is a sync aux-LLM call — keep it off the event loop, but carry the
         # contextvars: a bare executor hop drops the profile HERMES_HOME override and secret scope,
         # so a served secondary's tick would be written into the DEFAULT profile's state.db.
-        def complete():
-            # Only a --until loop with a reply calls the judge: skip resolving the route otherwise.
-            judged = bool(getattr(state, "until", "") and (final_response or "").strip())
-            with self._goal_judge_runtime(source, getattr(session_entry, "session_key", None)) if judged else nullcontext():
-                return mgr.complete_tick(final_response or "")
-        decision = await self._run_in_executor_with_context(complete)
+        decision = await self._run_in_executor_with_context(mgr.complete_tick, final_response or "")
         msg = decision.get("message") or ""
         if msg and source is not None:
             await self._defer_goal_status_notice_after_delivery(source, msg, run_generation=run_generation)
@@ -744,14 +724,13 @@ class GatewayGoalsMixin:
     @staticmethod
     def _slash_tick_source(source: Any, route: dict) -> Any:
         """The source a slash-command tick runs its command as. The session's origin is whoever opened the
-        chat, so on its own a loop would have the opener's permissions, not those of whoever set it. A loop
-        with no saved setter (route-less, or no user id) runs under the origin's user id, as a person."""
+        chat, so on its own a person's loop in a chat a bot opened would lack the permission, and a bot's
+        loop in a person's chat would have the person's. A bot's loop runs as that bot, any other as a person
+        (under the origin's user id, whoever set it)."""
         from gateway.session_identity import replace_source
-        setter, is_bot = route.get("user_id"), bool(route.get("is_bot"))
-        if not (setter or is_bot) or setter == source.user_id:
-            return source if getattr(source, "is_bot", False) == is_bot else replace_source(source, is_bot=is_bot)
-        # The alternate id is the opener's, so it goes too.
-        return replace_source(source, is_bot=is_bot, user_id=setter, user_name=route.get("user_name"), user_id_alt=None)
+        if route.get("is_bot"):
+            return replace_source(source, is_bot=True, user_id=route.get("user_id"), user_name=route.get("user_name"))
+        return replace_source(source, is_bot=False) if getattr(source, "is_bot", False) else source
 
     def _loop_tick_event(self, source: Any, wakeup: str, claim: Optional[str], sid: str, quiet: bool) -> Any:
         """The adapter-path tick turn: internal, carrying its claim token, and heartbeat-quiet when asked.
