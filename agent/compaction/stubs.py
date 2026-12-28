@@ -608,12 +608,6 @@ class ProactivePruneMixin:
         context_length: int
         max_tokens: Optional[int]
         _known_context_length: Any
-        protect_last_n: int
-        tail_token_budget: int
-        proactive_prune_tokens: int
-        proactive_prune_min_reclaim_tokens: int
-        _warn_reclamation_no_op: Any
-        _store_interface: Any
 
     def would_proactively_prune(self, current_tokens: int | None = None) -> bool:
         """Configured on AND above its trigger: the two state-free preconditions

@@ -693,9 +693,10 @@ class SummaryDispatchMixin:
         """
         from hermes_cli.route_identity import normalize_route_base_url
 
-        # Every compaction calls this with the host it was handed: each route field is read through its own
-        # narrow role, so a host without a route key (a minimal test or gateway host) adopts nothing.
-        live = live_main_credential(agent, agent_api_mode(agent))
+        # The agent's route is read tolerantly: every compaction calls this with the host it was handed, and a
+        # host without a route key adopts nothing. No shared role names exactly these four fields yet.
+        anthropic = getattr(agent, "api_mode", None) == "anthropic_messages"
+        live = getattr(agent, "_anthropic_api_key" if anthropic else "api_key", None) or getattr(agent, "api_key", None)
         if not live or live == self.api_key:
             return
         same_provider = str(self.provider or "").strip().lower() == agent_provider(agent).strip().lower()
