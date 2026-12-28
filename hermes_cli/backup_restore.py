@@ -33,7 +33,6 @@ drop_stale_root_modules()
 
 from agent.redact_approval_display import sanitize_command_for_display
 from hermes_cli.archive_safe import normalize_archive_parts
-from hermes_cli.backup_members import sandbox_location
 from hermes_cli.home_data_layout import external_lands_on_proxy_token
 from hermes_cli.import_record import protected_destination
 from hermes_constants import get_default_hermes_root, get_hermes_home, profile_name_for_home
@@ -51,9 +50,6 @@ logger = logging.getLogger(__name__)
 # The database files the storage backend owns, by the names they keep in backups and snapshots: each profile's
 # state.db and the root shared-state.db. Their copies, checks and restores go through the store admin.
 _STORE_FILE_NAMES = frozenset({"state.db", "shared-state.db"})
-
-# Under a home's ``cache/``: the full tool outputs its state.db points at by path.
-SAVED_TOOL_RESULTS = frozenset({"spillover", "pruned"})
 
 
 def _is_store_file(path: Path) -> bool:
@@ -690,50 +686,6 @@ def external_restore_roots(has_external: bool) -> ExternalRestoreRoots:
     return ExternalRestoreRoots(home, frozenset(roots), get_hermes_home(), frozenset(names))
 
 
-def result_home(parts: tuple[str, ...]) -> tuple[str, ...] | None:
-    """The home (as archive parts, ``()`` for the root) a saved tool result belongs to; None for any other member."""
-    start = 2 if parts and parts[0] == "profiles" else 0
-    home = parts[start:]
-    if len(home) >= 3 and home[0] == "cache" and home[1] in SAVED_TOOL_RESULTS:
-        return parts[:start]
-    return None
-
-
-class ResultRestore:
-    """Publish databases before saved results. A retained state.db must never receive another home's outputs."""
-
-    def __init__(self, root: Path):
-        self.root = root
-        self.restored: set[Path] = set()
-
-    def keep_existing(self, parts: tuple[str, ...]) -> bool:
-        home = result_home(parts)
-        if home is None:
-            return False
-        db = self.root.joinpath(*home, "state.db")
-        return db not in self.restored and db.exists()
-
-
-def restore_refusal(root: Path, parts: tuple[str, ...]) -> Optional[str]:
-    """Why the member at *parts* may not be written below *root*, or None.
-
-    Every destination has to resolve inside the home. The host folders of a terminal sandbox
-    (``sandboxes/<backend>/<task>/workspace`` and ``home``) are also its container's ``/workspace``
-    and ``/root``: the container can replace any entry there with a link into the home, which still
-    resolves inside it, and a restore through that link would put the sandbox's files among Hermes'
-    own. So nothing below a task folder is restored through a link. The container cannot reach the
-    task folder or anything above it: a link there is the user's own layout and is followed, like
-    every other link that stays inside the home.
-    """
-    home, resolved = root.resolve(), root.joinpath(*parts).resolve()
-    if not resolved.is_relative_to(home):
-        return "path traversal blocked"
-    sandbox = sandbox_location(home.joinpath(*parts), parts)
-    if sandbox and resolved != sandbox.task.resolve().joinpath(*sandbox.below):
-        return "not restored, a link has replaced part of this sandbox path"
-    return None
-
-
 def _default_new_file_mode() -> Optional[int]:
     """Return the mode ``open(path, "wb")`` gives a file it has to create.
 
@@ -766,9 +718,6 @@ def _extract_member_atomically(
     *, content: bytes | None = None,
 ) -> None:
     """Restore one zip member onto *target* with no truncation window.
-
-    Saved tool results are not flushed one by one: a home holds them by the hundred thousand, a flush
-    each turns their restore into most of an hour, and the archive still has them.
 
     ``open(target, "wb")`` truncates the user's existing file to zero *before*
     any replacement bytes exist.  A Ctrl-C, an ENOSPC, a corrupt member, or a
@@ -834,8 +783,7 @@ def _extract_member_atomically(
                 with zf.open(member) as src:
                     shutil.copyfileobj(src, dst)
             dst.flush()
-            if target.parent.name not in SAVED_TOOL_RESULTS or target.parent.parent.name != "cache":
-                os.fsync(dst.fileno())
+            os.fsync(dst.fileno())
         if before := _before_member_publish.get():
             before(Path(tmp_name), target)
         real_path = Path(atomic_replace(tmp_name, target))
@@ -948,13 +896,14 @@ def _print_replaced_data_warnings(
 
 
 def _secure_restored_file(target: Path) -> None:
-    """Tighten a restored secret file to 0600. The sent-message index gets the mode and owner the gateway's own
-    writes give it; a file of that name outside a ``state`` folder is not the index."""
-    from gateway.rich_sent_store import INDEX_FILENAME, claim_index_mode
+    """Tighten a restored secret file to 0600. The sent-message index gets the mode and, from a root import, the
+    owner the gateway's own writes give it; a file of that name outside a ``state`` folder is not the index."""
+    from gateway.rich_sent_store import INDEX_FILENAME, hand_index_to_gateway_account, index_mode
     if target.name != INDEX_FILENAME:
         os.chmod(target, 0o600)
     elif target.parent.name == "state":
-        os.chmod(target, claim_index_mode(str(target)))
+        hand_index_to_gateway_account(str(target))
+        os.chmod(target, index_mode(target.parent))
 
 
 def _import_db_member(
