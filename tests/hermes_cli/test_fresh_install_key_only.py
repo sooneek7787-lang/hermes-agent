@@ -17,7 +17,7 @@ def seeded_home(tmp_path, monkeypatch):
     for row in PROVIDER_REGISTRY.values():
         for name in row.api_key_env_vars:
             monkeypatch.delenv(name, raising=False)
-    for name in ("OPENROUTER_API_KEY", "OPENAI_API_KEY", "OPENAI_BASE_URL"):
+    for name in ("OPENROUTER_API_KEY", "OPENAI_API_KEY", "OPENAI_BASE_URL", "HERMES_INFERENCE_PROVIDER"):
         monkeypatch.delenv(name, raising=False)
     monkeypatch.setenv("HERMES_HOME", str(tmp_path / "home"))
     assert seed_config_file(get_config_path())
@@ -61,3 +61,58 @@ def test_first_setup_offers_the_key_already_set_and_enter_accepts_it(seeded_home
     assert (config["model"]["provider"], config["model"]["default"]) == (provider, get_default_model_for_provider(provider))
     assert not _is_anthropic_frontier_tier(config["model"]["default"])  # nobody chose the priciest tier
     assert config["agent"]["max_turns"] is None  # setup writes no second default over the built-in one
+
+    # Now a model is chosen: running setup again reconfigures it instead of starting over (#13024).
+    with patch("hermes_cli.setup.is_interactive_stdin", return_value=True), \
+            patch("hermes_cli.setup.offer_agent_import", side_effect=AssertionError("treated as a new install")), \
+            patch("hermes_cli.setup._run_full_setup") as full, \
+            patch("hermes_cli.setup._print_setup_summary"), patch("hermes_cli.setup._record_setup_completed"):
+        run_setup_wizard(Namespace(non_interactive=False, section=None, reset=False, reconfigure=False, quick=False))
+    assert full.call_args.kwargs["is_existing"] is True
+
+
+@pytest.mark.parametrize("env_var, listed, expected", [
+    ("OPENAI_API_KEY", None, "openai-api"),
+    ("DEEPINFRA_API_KEY", ["anthropic/claude-opus-4-9", "deepseek-ai/DeepSeek-V4-Flash"], "deepinfra"),
+])
+def test_a_key_only_start_records_a_model_every_reader_sees(seeded_home, monkeypatch, env_var, listed, expected):
+    """Chat resolved the key per turn while cron, reading ``model.default``, refused every job."""
+    from cron.scheduler import _load_cron_job_config
+    from hermes_cli.config import load_config
+    from hermes_cli.key_only_route import adopt_key_only_model
+
+    monkeypatch.setenv(env_var, "sk-0123456789abcdef0123456789abcdef")
+    if listed:
+        monkeypatch.setattr("hermes_cli.models.cached_provider_model_ids", lambda *_a, **_k: listed)
+    assert _load_cron_job_config({}, "j", "job").model  # a job that fires before anything recorded the model
+    assert expected.split("-")[0] in adopt_key_only_model().lower()
+
+    model = load_config()["model"]
+    assert model["provider"] == expected and model["default"]
+    assert listed is None or model["default"] == listed[1]  # not the Opus the list starts with
+    assert _load_cron_job_config({}, "j", "job").model == model["default"]
+    assert adopt_key_only_model() == ""  # once
+
+
+def test_the_provider_variable_picks_between_two_keys_and_is_not_written_over(seeded_home, monkeypatch):
+    from hermes_cli.config import load_config
+    from hermes_cli.key_only_route import adopt_key_only_model, detected_key_route
+
+    monkeypatch.setenv("OPENROUTER_API_KEY", "sk-or-v1-0123456789abcdef0123456789abcdef")
+    monkeypatch.setenv("DEEPSEEK_API_KEY", "placeholder-not-a-real-key")
+    monkeypatch.setenv("HERMES_INFERENCE_PROVIDER", "deepseek")
+
+    assert detected_key_route()[0] == "deepseek"
+    assert adopt_key_only_model() == ""
+    assert not load_config()["model"].get("provider")
+
+
+def test_a_launch_that_names_a_provider_saves_nothing(seeded_home, monkeypatch):
+    from hermes_cli.config import load_config
+    from hermes_cli.key_only_route import adopt_and_tell
+
+    monkeypatch.setenv("OPENAI_API_KEY", "placeholder-not-a-real-key")
+    adopt_and_tell(Namespace(model=None, provider="deepseek"))
+    assert not load_config()["model"].get("default")
+    adopt_and_tell(Namespace(model=None, provider=None))
+    assert load_config()["model"]["default"]
