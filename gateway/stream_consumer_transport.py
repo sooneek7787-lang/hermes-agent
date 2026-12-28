@@ -12,7 +12,7 @@ import time
 from typing import Any, Callable, Optional
 
 from gateway.platforms.base import BasePlatformAdapter as _BasePlatformAdapter
-from gateway.stream_consumer_fences import ensure_closed_code_fences, grow_shown_text
+from gateway.stream_consumer_fences import ensure_closed_code_fences
 from hermes_cli.observability.shared_metrics_gateway import stops_reply_clock
 
 logger = logging.getLogger("gateway.stream_consumer")
@@ -29,6 +29,8 @@ class StreamTransportMixin:
     _MIN_NEW_MSG_CHARS = 4
     # Provided by GatewayStreamConsumer.
     cfg: Any
+    _grow_only: bool
+    _last_sent_text: str
     _native_final: Optional[str]
     _native_prefix_stable: Callable[[], bool]
 
@@ -72,7 +74,7 @@ class StreamTransportMixin:
 
         The one place that keeps a ``NATIVE_STREAM_PREFIX_STABLE`` bubble growing: each frame starts with the
         text the platform last accepted. An empty close repeats that text. Another text is held back, and as a
-        close it only closes the bubble as shown and reports failure."""
+        close it only closes the bubble as shown and reports failure, so the caller sends it as its own message."""
         frame, grows = text, True
         if self._grow_only:
             frame = text.strip() or self._last_sent_text  # outer blank lines: a final loses them too
@@ -371,7 +373,8 @@ class StreamTransportMixin:
         last edit.  Transport order: native frame → draft frame → edit existing → first
         send; a transport returns None to fall through to the next.  ``redacted``: an interim
         frame already redacted up to its settled boundary; a finalize is redacted whole regardless."""
-        text = self._display_text(text) if redacted and not finalize else self._clean_for_display(text)
+        clean = self._display_text if redacted and not finalize else self._clean_for_display  # ty: ignore[missing-attribute]
+        text = clean(text, self._grow_only and self._use_native_streaming)
         # Stream-is-the-message draft frames must stay prefix-stable: a closing ```
         # on a mid-code-block frame makes frame N not a prefix of N+1 and the
         # connector re-appends the whole snapshot.  The final is still fence-closed.
@@ -383,7 +386,7 @@ class StreamTransportMixin:
             # Native streams MUST still get a finalize frame (placeholder) to close
             # the thinking bubble, e.g. for a MEDIA-only response.
             if (finalize and self._use_native_streaming and self._native_stream_opened
-                    and await self._try_frame(self._send_frame("" if self._native_prefix_stable() else "✅", finalize=True),
+                    and await self._try_frame(self._send_frame("" if self._grow_only else "✅", finalize=True),
                                               "Finalize empty stream failed: %s")):
                 self._mark_final_delivered()
             return True  # cursor-only / whitespace-only update
@@ -403,25 +406,10 @@ class StreamTransportMixin:
         # A failed native/draft transport disables itself and falls through so the
         # accumulated text still reaches the user via edit/send.
         if self._use_native_streaming:
-            frame: Optional[str] = text
-            if self._native_prefix_stable():
-                turn_final = finalize and is_turn_final
-                if not turn_final:
-                    frame = pre_fence_text.removesuffix(self.cfg.cursor) if self.cfg.cursor else pre_fence_text
-                # Outer blank lines are left out of every frame: the final loses them too.
-                frame = grow_shown_text(self._last_sent_text, (frame or "").strip())
-                if frame is None and not turn_final:
-                    return True  # keep what is shown; the final decides
-                if turn_final and frame is not None and self._native_final is None and frame != text.strip():
-                    self._native_final = text  # same words, the shown blank lines: this is what was delivered
-            if frame is None:
-                # Not what the bubble shows: close it as it is, the final goes out as a message of its own.
-                self._use_native_streaming = False
-                await self._try_frame(self._send_frame(self._last_sent_text, finalize=True),
-                                      "Closing the shown stream failed: %s")
-                ok = False if self._native_final else None
-            else:
-                ok = await self._native_push(frame, finalize=finalize, is_turn_final=is_turn_final)
+            frame = text
+            if self._grow_only and not (finalize and is_turn_final):
+                frame = pre_fence_text.removesuffix(self.cfg.cursor) if self.cfg.cursor else pre_fence_text
+            ok = await self._native_push(frame, finalize=finalize, is_turn_final=is_turn_final)
             if ok is not None:
                 return ok
         if self._use_draft_streaming and self._message_id is None:
@@ -480,7 +468,8 @@ class StreamTransportMixin:
         if await self._try_frame(self._send_frame(text, finalize=finalize),
                                  "send_stream_frame raised, disabling native streaming: %s"):
             self._already_sent = True
-            self._last_sent_text = text
+            if not self._grow_only:  # there ``_send_frame`` records what was accepted
+                self._last_sent_text = text
             self._native_last_pushed_len = len(text)
             if finalize:
                 self._mark_final_delivered()
@@ -500,7 +489,7 @@ class StreamTransportMixin:
         # WeCom may not render the content (errcode 6000 race).
         if self._native_stream_opened:
             try:
-                await self._send_frame(text, finalize=True)
+                await self._send_frame("" if self._grow_only else text, finalize=True)
                 logger.debug("Native fallback: finalized stream (best-effort close)")
             except Exception as e:
                 logger.debug("Native fallback: failed to finalize stream: %s", e)
