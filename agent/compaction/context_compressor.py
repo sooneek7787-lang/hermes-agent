@@ -33,7 +33,6 @@ from agent.auxiliary_client import (
     extract_content_or_reasoning,
 )
 from agent.context_engine import ContextEngine, sanitize_memory_context
-from agent.compaction.protocols import CooldownReader, class_provides
 from agent.compaction.attempt import (
     DurableStateMixin, _GATEWAY_REPLY_POINTER_RE, _MEDIA_DIRECTIVE_RE, _NEWEST_TURN_ONLY_BUDGET_KEYS,
     _append_text_to_content, _authored_request_text, _bullets, _collect_path_mentions, _collect_paths_from_jsonish,
@@ -72,7 +71,7 @@ from agent.compaction.skills import (
 from agent.compaction.summary import (
     _TERMINAL_SUMMARY_FAILURES, _TRUNCATED_SUMMARY_MARKER, _classify_summary_failure,
     _is_hygiene_preagent_only_cooldown, _is_refusal_response, _is_summary_access_or_quota_error, _is_summary_refusal,
-    _timeout_cooldown_rung, _response_finish_reason, _short_error_text, PROACTIVE_PRUNE_MODEL_CONFIG_CLEAR,
+    _next_timeout_cooldown, _response_finish_reason, _short_error_text, PROACTIVE_PRUNE_MODEL_CONFIG_CLEAR,
     StaleHeldHistory, _archive_watermark_for, _prune_stale_reasoning_replay, _strip_persistence_markers,
     drop_shadowed_checkpoints, salvage_grown_transcript, stamp_db_persisted_markers, EPISTEMIC_STANCE_RULE,
     UNVERIFIED_HYPOTHESES_SECTION, carried_task, label_records_before_summary, SummaryDispatchMixin,
@@ -274,45 +273,9 @@ class ContextCompressor(
     """Default context engine: prune tool results, protect head/tail, summarize the middle
     with an LLM, and iteratively update the previous summary on later compactions."""
 
-    # Declared defaults for every field the engine and its mixins read before (or without) ``__init__``:
-    # a ``__new__`` double, a subclass that skips ``super().__init__`` and a half-built engine all read
-    # the construction value instead of probing for the attribute.
-    model: str = ""
-    provider: str = ""
-    base_url: str = ""
-    api_mode: str = ""
-    api_key: Any = ""
-    max_tokens: Optional[int] = None
-    tail_mode: str = "lean"
-    min_tail_user_messages: int = 1
-    _log_init_summary: bool = False
-    # Set by __init__: the engine holds the route fields ``_resolve_context_length`` needs. A double built without
-    # __init__ has no window to resolve until one is assigned (``context_length = n``).
-    _window_resolvable: bool = False
-    _resolved_context_length: Optional[int] = None
-    _base_threshold_percent: Optional[float] = None
-    _aux_context_ceiling: Optional[int] = None
-    _structural_no_op_len: int = 0
-    _summary_has_user_turn: Optional[bool] = None
-    _summary_model_fallen_back: bool = False
-    _last_aux_resolved_model: Optional[str] = None
-    _active_compression_telemetry: Optional[dict[str, Any]] = None
-    # Terminal summary failures, one flag per ``_TERMINAL_SUMMARY_FAILURES`` row (same order).
-    _last_summary_auth_failure: bool = False
-    _last_summary_network_failure: bool = False
-    _last_summary_truncated_failure: bool = False
-    _last_summary_empty_content_failure: bool = False
-    _last_summary_overload_failure: bool = False
-    _last_summary_server_failure: bool = False
-    # ``AttemptOwner``: the bound session row and the attempt-ownership fields one compaction attempt claims.
-    _session_db: Any = None
-    _persistence: Any = None
+    # No session bound yet; ``__init__`` and ``bind_session_state`` set it. A class default so an instance built
+    # without ``__init__`` (``ContextCompressor.__new__``) still reads "no session" instead of raising.
     _session_id: str = ""
-    _compression_attempt_generation: int = 0
-    _compression_attempt_serial_lock: Any = None
-    _compression_working_attempt_generation: Optional[int] = None
-    _compression_cancelled_check: Any = None
-    _compression_cancelled_check_owner: Optional[int] = None
 
     @property
     def name(self) -> str:
@@ -338,7 +301,7 @@ class ContextCompressor(
 
     def _emit_init_summary_once(self) -> None:
         """Emit the init log line once, on first context-length resolution (keeps __init__ non-blocking)."""
-        if not self._log_init_summary:
+        if not getattr(self, "_log_init_summary", False):
             return
         self._log_init_summary = False
         logger.info(
@@ -358,9 +321,7 @@ class ContextCompressor(
                 provider=self.provider, custom_providers=self.custom_providers)
             self._context_default = (self.model, self.base_url, last_defaulted_context_length())  # agent.compaction.anchors label
             # Raise-only small-context floor; must run after context_length resolves and before threshold_tokens derives.
-            if self._base_threshold_percent is not None:  # None only on a double that skipped __init__
-                self.threshold_percent = self._effective_threshold_percent(
-                    self._resolved_context_length, self._base_threshold_percent)
+            self.threshold_percent = self._effective_threshold_percent(self._resolved_context_length, self._base_threshold_percent)
             self._emit_init_summary_once()
         return self._resolved_context_length
 
@@ -368,20 +329,14 @@ class ContextCompressor(
     def context_length(self) -> int:
         return self._resolve_context_length()
 
-    def _known_context_length(self) -> int:
-        """The window, or 0 for a double built without ``__init__`` that was never given one."""
-        if not self._window_resolvable and self._resolved_context_length is None:
-            return 0
-        return self.context_length
-
     @context_length.setter
     def context_length(self, value: int) -> None:
         # Re-assigning the SAME window must not wipe runtime corrections to derived budgets.
-        if value == self._resolved_context_length:
+        if value == getattr(self, "_resolved_context_length", None):
             return
         self._resolved_context_length = value
         # Re-apply the raise-only floor so percent and tokens derive from the same window.
-        _base = self._base_threshold_percent
+        _base = getattr(self, "_base_threshold_percent", None)
         if _base is not None:
             self.threshold_percent = self._effective_threshold_percent(value, _base)
         self._threshold_tokens = self._tail_token_budget = self._max_summary_tokens = None
@@ -403,7 +358,7 @@ class ContextCompressor(
     @property
     def tail_token_budget(self) -> int:
         if self._tail_token_budget is None:
-            if self.tail_mode == "lean":
+            if getattr(self, "tail_mode", "lean") == "lean":
                 # Lean mode: tail is a small clamped recency window; the summary carries continuity.
                 budget = lean_tail_budget(self.context_length, self.threshold_tokens)
             else:
@@ -538,11 +493,10 @@ class ContextCompressor(
     def bind_session_state(self, session_db: Any = None, session_id: str = "", *, persistence: Any = None) -> None:
         """Bind the current session row so durable cooldowns can round-trip. ``persistence`` is the storage
         interface handle beside ``session_db``; binding the same store again without one keeps its handle."""
-        same_session = (session_id or "") == self._session_id
-        if not same_session:
+        if (session_id or "") != self._session_id:
             self._save_prepared_summary()
-        if persistence is None and session_db is not None and session_db is self._session_db:
-            persistence = self._persistence
+        if persistence is None and session_db is not None and session_db is getattr(self, "_session_db", None):
+            persistence = getattr(self, "_persistence", None)
         self._session_db, self._persistence = session_db, persistence
         self._session_id = session_id or ""
         self._summary_failure_cooldown_until = 0.0
@@ -560,38 +514,6 @@ class ContextCompressor(
         self._load_fallback_probe_at()
         self._load_consecutive_overload_aborts()
         self._load_proactive_prune_rearm_tokens()
-        self._restore_compression_count(carry=same_session)
-
-    def _restore_compression_count(self, *, carry: bool) -> None:
-        """Restore the committed-compaction count from the bound row (#146153).
-
-        Binding another session takes that row's count: a resumed or rebuilt compressor continues it instead of
-        counting from 0. With ``carry`` (the same session again, or a commit this compressor just made) the
-        count never drops: the higher of memory and row wins and a higher memory count is written back. No row
-        (unbound, or no store) leaves memory as it was."""
-        found, stored = self._durable_read("get_compression_count", "compression count", int, 0)
-        if not found:
-            return
-        stored = stored or 0
-        if not carry or stored > self.compression_count:
-            self.compression_count = stored
-        elif self.compression_count > stored:
-            self._durable_write("set_compression_count", "compression count", self.compression_count)
-
-    def sync_durable_compression_count(self) -> None:
-        """Merge memory and the bound row's committed-compaction count (a rotation's carry); never lowers either."""
-        self._restore_compression_count(carry=True)
-
-    def record_committed_compaction_count(self) -> None:
-        """Count one committed compaction on the bound row (#146153): the row's count plus one becomes the count.
-
-        The row, not memory, is the base: ``compress()`` counts every attempt it summarizes, including one the
-        caller then refused or rolled back, and only committed compactions belong on the row. When the row cannot
-        be read or written (unbound, or a store that does not take the write) memory keeps ``compress()``'s count."""
-        found, stored = self._durable_read("get_compression_count", "compression count", int, 0)
-        count = (stored or 0) + 1
-        if found and self._durable_write("set_compression_count", "compression count", count):
-            self.compression_count = count
 
     def on_session_start(self, session_id: str, **kwargs) -> None:
         """Bind session-scoped compression state for a new or resumed session."""
@@ -601,12 +523,11 @@ class ContextCompressor(
         if "session_db" in kwargs:
             session_db, persistence = kwargs["session_db"], kwargs.get("persistence")
         else:
-            session_db, persistence = self._session_db, self._persistence
+            session_db, persistence = getattr(self, "_session_db", None), getattr(self, "_persistence", None)
         previous_fallback_streak = self._fallback_compression_streak
         previous_ineffective_count = self._ineffective_compression_count
         previous_overload_aborts = self._consecutive_overload_aborts
         previous_probe_at = self._fallback_probe_at
-        previous_compression_count = self.compression_count
         if boundary_reason == "compression" and old_session_id:
             # Parent row carries the streak/strike state across the rotation.
             def _parent(method: str, label: str, current: int) -> int:
@@ -623,9 +544,6 @@ class ContextCompressor(
             previous_overload_aborts = _parent(
                 "get_compression_overload_streak", "compression parent overload streak", previous_overload_aborts,
             )
-            previous_compression_count = max(previous_compression_count, _parent(
-                "get_compression_count", "compression parent count", previous_compression_count,
-            ))
         self.bind_session_state(session_db, session_id, persistence=persistence)
         if boundary_reason == "compression":
             # Rotation creates a fresh child row first; carry the streak until boundary bookkeeping persists it.
@@ -640,19 +558,11 @@ class ContextCompressor(
             if self._consecutive_overload_aborts != previous_overload_aborts:
                 self._consecutive_overload_aborts = previous_overload_aborts
                 self._persist_consecutive_overload_aborts()
-            # The rotated child continues the parent's compaction count (#146153).
-            if previous_compression_count > self.compression_count:
-                self.compression_count = previous_compression_count
-                self.sync_durable_compression_count()
 
     def _load_proactive_prune_rearm_tokens(self) -> None:
         """Restore the cache-boundary runway and the cold-prune credit for a resumed durable session."""
-        self._proactive_prune_rearm_tokens = self._durable_value_or(
-            self._proactive_prune_rearm_tokens, "get_session_model_config_value", "proactive prune runway", int, 0,
-            PROACTIVE_PRUNE_REARM_MODEL_CONFIG_KEY, 0)
-        self._proactive_prune_cold_credit = self._durable_value_or(
-            self._proactive_prune_cold_credit, "get_session_model_config_value", "proactive prune runway", int, 0,
-            PROACTIVE_PRUNE_COLD_CREDIT_MODEL_CONFIG_KEY, 0)
+        for key in (PROACTIVE_PRUNE_REARM_MODEL_CONFIG_KEY, PROACTIVE_PRUNE_COLD_CREDIT_MODEL_CONFIG_KEY):  # attr == key
+            self._load_durable(key, "get_session_model_config_value", "proactive prune runway", int, 0, key, 0)
 
     def _clear_durable_proactive_prune_rearm(self) -> None:
         """Best-effort removal of the persisted prune-runway keys; transcript untouched."""
@@ -664,25 +574,15 @@ class ContextCompressor(
     def _load_consecutive_overload_aborts(self) -> None:
         """Restore the sustained-overload budget so a fresh compressor bound to a resumed session
         inherits it (#123167 review P1; same contract as the fallback streak, #100185)."""
-        self._consecutive_overload_aborts = self._durable_value_or(
-            self._consecutive_overload_aborts, "get_compression_overload_streak", "compression overload streak", int, 0)
+        self._load_durable("_consecutive_overload_aborts", "get_compression_overload_streak", "compression overload streak", int, 0)
 
     def _persist_consecutive_overload_aborts(self) -> None:
         self._durable_write("set_compression_overload_streak", "compression overload streak", self._consecutive_overload_aborts)
 
     def _clear_terminal_summary_failures(self) -> None:
         """Clear every terminal summary-failure flag."""
-        self._last_summary_auth_failure = self._last_summary_network_failure = False
-        self._last_summary_truncated_failure = self._last_summary_empty_content_failure = False
-        self._last_summary_overload_failure = self._last_summary_server_failure = False
-
-    def _terminal_summary_failure_flags(self) -> tuple[bool, ...]:
-        """Each terminal summary-failure flag, in ``_TERMINAL_SUMMARY_FAILURES`` order."""
-        return (
-            self._last_summary_auth_failure, self._last_summary_network_failure, self._last_summary_truncated_failure,
-            self._last_summary_empty_content_failure, self._last_summary_overload_failure,
-            self._last_summary_server_failure,
-        )
+        for flag, _class, _msg in _TERMINAL_SUMMARY_FAILURES:
+            setattr(self, flag, False)
 
     def _reset_consecutive_overload_aborts(self) -> None:
         """Zero the sustained-overload budget and ALWAYS write the row: the in-memory count is not
@@ -701,8 +601,7 @@ class ContextCompressor(
 
     def _load_ineffective_compression_count(self) -> None:
         """Load the durable anti-thrash strike count so a restart never disarms a guard."""
-        self._ineffective_compression_count = self._durable_value_or(
-            self._ineffective_compression_count, "get_compression_ineffective_count", "compression ineffective count", int, 0)
+        self._load_durable("_ineffective_compression_count", "get_compression_ineffective_count", "compression ineffective count", int, 0)
 
     def _persist_ineffective_compression_count(self) -> None:
         self._durable_write("set_compression_ineffective_count", "compression ineffective count", self._ineffective_compression_count)
@@ -712,9 +611,7 @@ class ContextCompressor(
 
         See #100185.
         """
-        self._anti_thrash_recovery_deadline = self._durable_value_or(
-            self._anti_thrash_recovery_deadline, "get_compression_recovery_deadline", "compression recovery deadline",
-            float, 0.0)
+        self._load_durable("_anti_thrash_recovery_deadline", "get_compression_recovery_deadline", "compression recovery deadline", float, 0.0)
 
     def _set_anti_thrash_recovery_deadline(self, deadline: float) -> None:
         """Set the recovery deadline, persisting on change only (0 = disarmed)."""
@@ -796,10 +693,10 @@ class ContextCompressor(
             }
             if not refresh:
                 return local_state
-        session_db = self._session_db
+        session_db = getattr(self, "_session_db", None)
         store = self._store_interface()
-        reader = session_db if session_db and store is None and class_provides(session_db, CooldownReader) else None
-        if not self._session_id or (reader is None and store is None):
+        getter = getattr(session_db, "get_compression_failure_cooldown", None) if session_db and store is None else None
+        if not getattr(self, "_session_id", "") or (getter is None and store is None):
             return local_state
         try:
             if store is not None:
@@ -808,7 +705,7 @@ class ContextCompressor(
                 state = None if cooldown is None else {
                     "cooldown_until": cooldown.until, "remaining_seconds": cooldown.until - now, "error": cooldown.error}
             else:
-                state = reader.get_compression_failure_cooldown(self._session_id) if reader is not None else None
+                state = getter(self._session_id) if callable(getter) else None
         except Exception as exc:
             if refresh:
                 self._last_cooldown_refresh_was_authoritative = False
@@ -818,7 +715,7 @@ class ContextCompressor(
         if refresh:
             self._last_cooldown_refresh_was_authoritative = True
         remaining_seconds = float(state.get("remaining_seconds") or 0.0) if state else 0.0
-        if state is None or remaining_seconds <= 0:
+        if remaining_seconds <= 0:
             # Local cooldown never reached the DB, so an empty row is not evidence it was cleared; keep local.
             if refresh and local_state is not None and self._cooldown_persist_failed:
                 return local_state
@@ -848,7 +745,7 @@ class ContextCompressor(
         # #96775.
         self._last_summary_error = error
         cooldown_until = time.time() + max(0.0, self._summary_failure_cooldown_until - time.monotonic())
-        if not self._session_db or not self._session_id:
+        if not getattr(self, "_session_db", None) or not getattr(self, "_session_id", ""):
             return
         # A store without the recorder or a failed write both leave the durable row unauthoritative.
         self._cooldown_persist_failed = not self._durable_write(
@@ -857,9 +754,8 @@ class ContextCompressor(
 
     def record_timeout_failure(self, error: str, failure_kind: str = "timeout") -> None:
         """Consecutive timeout/stall via the ladder; error persisted as ``backoff:<kind>:strategy=<tail_mode>`` for restarts."""
-        stamped = f"backoff:{failure_kind or 'timeout'}:strategy={self.tail_mode or 'unknown'}: {error}"
-        self._consecutive_timeout_failures += 1
-        seconds = float(_timeout_cooldown_rung(self._consecutive_timeout_failures))
+        stamped = f"backoff:{failure_kind or 'timeout'}:strategy={getattr(self, 'tail_mode', None) or 'unknown'}: {error}"
+        seconds = float(_next_timeout_cooldown(self))
         # The first rung (60s) is shorter than the default idle stall window (120s): the next oversized turn
         # re-entered the same silent route ~1 min after burning the full window (#112420). A stall cooldown
         # can never be shorter than the window that just failed to show progress.
@@ -886,7 +782,7 @@ class ContextCompressor(
         # (and recorded a timeout cooldown) must not undo that cooldown when its summary eventually
         # succeeds. The hook is installed by compress_context for the duration of the fenced call; when it
         # reports cancellation, keep the host's cooldown.
-        cancelled_check = self._compression_cancelled_check
+        cancelled_check = getattr(self, "_compression_cancelled_check", None)
         if not callable(cancelled_check):
             return False
         try:
@@ -895,15 +791,15 @@ class ContextCompressor(
             logger.debug("compression cancellation check failed", exc_info=True)
             return False
 
-    def _derive_trigger(self, model: str, context_length: int, provider: str, reserve: int | None) -> tuple[float, float, int]:
-        """``(base_percent, effective_percent, threshold_tokens)`` for a model/window/output *reserve*, from the raw
-        config value so a switch away from an overridden model falls back correctly. Pure: the one place the
+    def _derive_trigger(self, model: str, context_length: int, provider: str) -> tuple[float, float, int]:
+        """``(base_percent, effective_percent, threshold_tokens)`` for a model/window, from the raw config
+        value so a switch away from an overridden model falls back correctly. Pure: the one place the
         trigger math lives, shared by ``update_model`` and the switch guard's preview so the number the
         guard quotes is the number the compressor installs (#83450). Excludes the auxiliary-summariser
         ceiling, which the feasibility probe re-derives per runtime."""
         base_percent = resolve_model_threshold(model, self.model_thresholds, self._config_threshold_percent, provider)
         effective_percent = self._effective_threshold_percent(context_length, base_percent)
-        threshold = self._compute_threshold_tokens(context_length, effective_percent, reserve)
+        threshold = self._compute_threshold_tokens(context_length, effective_percent, self.max_tokens)
         cap = self._effective_threshold_cap(context_length)
         if cap is not None:
             threshold = min(threshold, cap)
@@ -914,9 +810,9 @@ class ContextCompressor(
         cap = self.threshold_tokens_cap
         return min(cap, context_length) if cap is not None and cap > 0 else None
 
-    def preview_threshold_tokens(self, model: str, context_length: int, provider: str, output_reservation: Any) -> int:
-        """The trigger ``update_model`` would install on a route reserving *output_reservation* (None = no cap)."""
-        return self._derive_trigger(model, context_length, provider, self._coerce_max_tokens(output_reservation))[2]
+    def preview_threshold_tokens(self, model: str, context_length: int, provider: str = "") -> int:
+        """The trigger ``update_model`` would install, without mutating state."""
+        return self._derive_trigger(model, context_length, provider)[2]
 
     def apply_config(
         self, *, threshold_percent: float = 0.50, model_thresholds: Mapping[str, float] | None = None,
@@ -978,7 +874,7 @@ class ContextCompressor(
             # window, grown local window, tier cap) keeps it: the summariser did not change (#114707).
             self._aux_context_ceiling = None
         self._base_threshold_percent, self.threshold_percent, self.threshold_tokens = self._derive_trigger(
-            model, context_length, provider, self.max_tokens)
+            model, context_length, provider)
         self._apply_threshold_tokens_cap()
         # Reset to None so the property recomputes via the mode-aware path (not the legacy formula).
         self._tail_token_budget = None
@@ -1036,7 +932,7 @@ class ContextCompressor(
         if cap is not None and cap < self.threshold_tokens:
             self.threshold_tokens = cap
         # Durable, so every recomputation honours it rather than a one-time assignment (#114707).
-        _aux_ceiling = self._aux_context_ceiling
+        _aux_ceiling = getattr(self, "_aux_context_ceiling", None)
         if isinstance(_aux_ceiling, int) and 0 < _aux_ceiling < self.threshold_tokens:
             self.threshold_tokens = _aux_ceiling
 
@@ -1079,7 +975,6 @@ class ContextCompressor(
         self.custom_providers = custom_providers or None
         # Not resolved yet: apply_config() keeps the base percent until the window is known.
         self._resolved_context_length: int | None = None
-        self._window_resolvable = True
         # The config-derived knobs, through the one normalisation a live config edit also uses.
         self.apply_config(
             threshold_percent=threshold_percent, model_thresholds=model_thresholds,
@@ -1434,7 +1329,7 @@ class ContextCompressor(
         ``TAIL_MAX_CONTEXT_FRACTION`` of the window — on a small window the overrun alone was a third
         of the request. Required anchors and atomic tool groups may still exceed it."""
         ceiling = int(token_budget * 1.5)
-        ctx = self._known_context_length() or 0
+        ctx = getattr(self, "context_length", 0) or 0
         if ctx > 0:
             ceiling = min(ceiling, int(ctx * TAIL_MAX_CONTEXT_FRACTION))
         return max(ceiling, token_budget)
@@ -1640,7 +1535,7 @@ class ContextCompressor(
 
     def lift_structural_backoff_if_grown(self, n_messages: int) -> None:
         """A structural no-op said "nothing eligible among N messages"; more messages is new evidence."""
-        if self._structural_no_op_backoff_until and n_messages > self._structural_no_op_len:
+        if self._structural_no_op_backoff_until and n_messages > getattr(self, "_structural_no_op_len", 0):
             self._structural_no_op_backoff_until = 0.0
 
     def _drop_blank_echoes(self, messages: list[dict[str, Any]]) -> list[dict[str, Any]]:
@@ -1671,8 +1566,7 @@ class ContextCompressor(
         aborts only until the sustained-overload escalation (#123167); otherwise
         ``abort_on_summary_failure`` decides between abort and the static fallback."""
         terminal_failure = next(
-            ((failure_class, message) for flagged, (_flag, failure_class, message)
-             in zip(self._terminal_summary_failure_flags(), _TERMINAL_SUMMARY_FAILURES) if flagged),
+            ((failure_class, message) for flag, failure_class, message in _TERMINAL_SUMMARY_FAILURES if getattr(self, flag)),
             None,
         )
         if terminal_failure is None and not self.abort_on_summary_failure:
