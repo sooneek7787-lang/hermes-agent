@@ -100,7 +100,12 @@ def test_stopping_a_ladder_rerun_does_not_spend_another_repeat(store):
     stored = jobs.load_jobs()
     stored[0]["repeat"]["completed"] = 1  # the original occurrence already counted
     jobs.save_jobs(stored)
-    instant = jobs.get_job(job["id"])["next_run_at"]
+    from cron.occurrences import scheduled_instant
+
+    # Production snapshots carry the normalized instant (jobs.py sets
+    # ``_scheduled_instant = scheduled_instant(next_run_at)``); the raw next_run_at keeps the
+    # job tz and would never match the ladder state's canonicalized form.
+    instant = scheduled_instant(jobs.get_job(job["id"])["next_run_at"])
     rerun = dict(jobs.get_job(job["id"]), _scheduled_instant=instant,
                  **{STATE_KEY: {"at": instant, "expr": job["schedule"].get("expr")}})
     fire = executions.create_execution(job["id"], source="test")["id"]
