@@ -42,6 +42,10 @@ _INTERPRETER_PREFIXES = tuple({
     # checkout's own .venv is not Hermes state; without this every run from a default install
     # trips on its first traceback.
     Path(__file__).resolve().parent.parent,
+    # The default install's own .venv sits under the REAL hermes home (not the sandboxed one);
+    # tracebacks that pass through it (e.g. hypothesis stateful tests) are interpreter state.
+    Path("~/.hermes").expanduser() / "hermes-agent" / ".venv",
+    Path("~/.hermes").expanduser().resolve() / "hermes-agent" / ".venv",
 })
 # The same prefixes as plain strings for the check() fast path. PurePath comparison folds case on
 # Windows; ``os.path.normcase`` (identity on POSIX) reproduces that for string compares. Prefixes
