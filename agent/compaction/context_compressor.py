@@ -561,6 +561,38 @@ class ContextCompressor(
         self._load_fallback_probe_at()
         self._load_consecutive_overload_aborts()
         self._load_proactive_prune_rearm_tokens()
+        self._restore_compression_count(carry=same_session)
+
+    def _restore_compression_count(self, *, carry: bool) -> None:
+        """Restore the committed-compaction count from the bound row (#146153).
+
+        Binding another session takes that row's count: a resumed or rebuilt compressor continues it instead of
+        counting from 0. With ``carry`` (the same session again, or a commit this compressor just made) the
+        count never drops: the higher of memory and row wins and a higher memory count is written back. No row
+        (unbound, or no store) leaves memory as it was."""
+        found, stored = self._durable_read("get_compression_count", "compression count", int, 0)
+        if not found:
+            return
+        stored = stored or 0
+        if not carry or stored > self.compression_count:
+            self.compression_count = stored
+        elif self.compression_count > stored:
+            self._durable_write("set_compression_count", "compression count", self.compression_count)
+
+    def sync_durable_compression_count(self) -> None:
+        """Merge memory and the bound row's committed-compaction count (a rotation's carry); never lowers either."""
+        self._restore_compression_count(carry=True)
+
+    def record_committed_compaction_count(self) -> None:
+        """Count one committed compaction on the bound row (#146153): the row's count plus one becomes the count.
+
+        The row, not memory, is the base: ``compress()`` counts every attempt it summarizes, including one the
+        caller then refused or rolled back, and only committed compactions belong on the row. When the row cannot
+        be read or written (unbound, or a store that does not take the write) memory keeps ``compress()``'s count."""
+        found, stored = self._durable_read("get_compression_count", "compression count", int, 0)
+        count = (stored or 0) + 1
+        if found and self._durable_write("set_compression_count", "compression count", count):
+            self.compression_count = count
 
     def on_session_start(self, session_id: str, **kwargs) -> None:
         """Bind session-scoped compression state for a new or resumed session."""

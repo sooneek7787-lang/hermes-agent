@@ -130,6 +130,41 @@ def _strip_marker_for_comparison(msgs: Any) -> Any:
     return [{k: v for k, v in m.items() if k != _DB_PERSISTED_MARKER} if isinstance(m, dict) else m for m in msgs]
 
 
+def _builtin_compressor(compressor: Any) -> Any:
+    """``compressor`` when it is the built-in ``ContextCompressor`` (whose attempt verdict fields are declared), else None."""
+    from agent.compaction.context_compressor import ContextCompressor
+    return compressor if isinstance(compressor, ContextCompressor) else None
+
+
+def _restore_compression_count(compressor: Any, snapshot: dict) -> None:
+    """Undo compress()'s count of an attempt whose session commit failed, so a later durable write (the next
+    commit, or a rebind) does not store a compaction that never happened."""
+    builtin = _builtin_compressor(compressor)
+    if builtin is not None and isinstance(snapshot.get("compression_count"), int):
+        builtin.compression_count = snapshot["compression_count"]
+
+
+def _persist_compression_count(compressor: Any, *, committed: bool = True) -> None:
+    """Store the built-in compressor's committed-compaction count on its bound row, so a resumed or rebuilt
+    agent restores it instead of counting from 0 (#146153). Nothing is stored for an attempt whose session
+    commit failed; other engines keep their own counters."""
+    builtin = _builtin_compressor(compressor)
+    if committed and builtin is not None:
+        builtin.record_committed_compaction_count()
+
+
+def _last_summary_error(compressor: Any) -> Optional[str]:
+    """The built-in compressor's last summary failure; other engines report none."""
+    builtin = _builtin_compressor(compressor)
+    return builtin._last_summary_error if builtin is not None else None
+
+
+def _hard_cancel_event(agent: Any) -> Optional[threading.Event]:
+    """The agent's hard-stop event, or None when it has none (an agent built without init)."""
+    event = agent._hard_interrupt_requested
+    return event if isinstance(event, threading.Event) else None
+
+
 def _emit_compaction_done(agent: Any) -> None:
     """Emit the structured terminal edge for a started compaction."""
     status_callback = getattr(agent, "status_callback", None)
@@ -1236,6 +1271,9 @@ def _commit_compaction(
                 rolled_back = True
                 made_progress = False
                 _restore_prune_rearm_tokens(agent.context_compressor, attempt.snapshot)
+            if split_status != "in_place_committed":
+                # compress() counted this compaction before the commit: nothing was stored, so neither is it.
+                _restore_compression_count(agent.context_compressor, attempt.snapshot)
             split_status = "failed_not_indexed"
             logger.warning("Session DB compaction commit failed: %s", e, exc_info=True)
             _arm_split_failure_cooldown(agent, e)
