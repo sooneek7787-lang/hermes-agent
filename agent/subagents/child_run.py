@@ -11,7 +11,6 @@ import os
 import threading
 import time
 from agent.subagents.redaction import redact_child_result, redact_child_text
-from agent.subagents.steer_notice import missed_steer_of, with_missed_steer_note
 from concurrent.futures import TimeoutError as FuturesTimeoutError
 from typing import Any, Dict, List, Optional
 from agent.compaction.stubs import elide
@@ -143,9 +142,10 @@ def _fabricated_entry(idx: int, status: str, error: str, child: Any, duration: f
     return entry
 
 def _append_missed_steer(entry: dict[str, Any], late_steer: Optional[str]) -> None:
-    """Record steer text that won the race with the child's failure/timeout as the typed fact; consumers render it."""
+    """Record steer text that won the race with the child's failure/timeout."""
     if late_steer:
         entry["missed_steer"] = late_steer
+        entry["error"] += (" [steer did not land before the subagent stopped: " f"{late_steer}]")
 
 def _close_child(child: Any, log_message: str) -> None:
     """Best-effort ``child.close()`` (tool sandboxes, browser daemons, httpx clients)."""
@@ -802,9 +802,8 @@ def _mark_fenced_attempt(entry: dict[str, Any], session_id: Optional[str]) -> No
 
 
 def _unfailed_exit_reason(result: dict[str, Any]) -> str:
-    """How a turn with no failure or interrupt ended. ``finalize_turn`` and the codex runtime record a
-    ``turn_exit_reason`` for every unfinished turn; a legacy result without one keeps the older reading, budget
-    exhaustion."""
+    """How a turn with no failure or interrupt ended. ``finalize_turn`` always records a ``turn_exit_reason``;
+    a legacy result without one keeps the older reading, budget exhaustion."""
     if result.get("completed", False):
         return "completed"
     reason = result.get("turn_exit_reason")
@@ -812,26 +811,17 @@ def _unfailed_exit_reason(result: dict[str, Any]) -> str:
     return "max_iterations" if budget else "incomplete"
 
 
-def _stop_cause(child: Any, result: dict[str, Any]) -> str:
-    """The recorded stop reason without its detail text, plus the spent iteration budget when the stop came on the
-    last allowed call: the parent learns both why it stopped and that it has no calls left."""
-    stop = str(result["turn_exit_reason"]).partition("(")[0]
-    limit, calls = getattr(child, "max_iterations", None), result.get("api_calls")
-    spent = type(limit) is int and type(calls) is int and 0 < limit <= calls
-    return f"{stop}, on its last allowed call {calls}/{limit}" if spent else stop
-
-
 def _apply_stop_metadata(
-    entry: dict[str, Any], child: Any, result: dict[str, Any], status: str, exit_reason: str, schema: _SchemaOutcome,
+    entry: dict[str, Any], result: dict[str, Any], status: str, exit_reason: str, schema: _SchemaOutcome,
 ) -> None:
     """Attach incomplete summary note and classified failure metadata for failed/incomplete exits."""
-    if exit_reason == "incomplete" and status == "completed" and not schema.valid:
-        entry["summary"] = (f"{entry['summary']}\n\n[subagent stopped before finishing ({_stop_cause(child, result)}); "
-                            "the work above may be incomplete]")
+    if status == "completed" and exit_reason == "incomplete" and not schema.valid:
+        stop = str(result["turn_exit_reason"]).partition("(")[0]
+        entry["summary"] = (
+            f"{entry['summary']}\n\n[subagent stopped before finishing ({stop}); the work above may be incomplete]"
+        )
     if status == "failed":
-        entry["error"] = (result.get("error") or f"Subagent stopped before finishing ({_stop_cause(child, result)}) "
-                          "without a usable response.") if exit_reason == "incomplete" else result.get(
-            "error", "Subagent did not produce a response.")
+        entry["error"] = result.get("error", "Subagent did not produce a response.")
     if status == "failed" or exit_reason == "incomplete":
         _failure_reason = result.get("failure_reason")
         if isinstance(_failure_reason, str) and _failure_reason:
@@ -931,7 +921,7 @@ def _build_result_entry(
     if _route is not None:
         entry["route"] = _route
     _mark_fenced_attempt(entry, getattr(child, "session_id", None))
-    _apply_stop_metadata(entry, child, result, status, exit_reason, schema)
+    _apply_stop_metadata(entry, result, status, exit_reason, schema)
     if interrupt_note:
         entry["error"] = interrupt_note
     if stopped_by:
@@ -953,18 +943,14 @@ def _build_result_entry(
                 "yourself (see schema_errors) rather than re-running the task."
             )
 
-    # A steer queued after the final assistant turn had no tool batch to land in; name it so the parent sees it was
-    # MISSED rather than silently absorbed. Only the typed field: the summary stays the child's text (exact when
-    # schema-valid), and every consumer renders the note from this field (``steer_notice``).
+    # A steer queued after the final assistant turn had no tool batch to land
+    # in; name it so the parent sees it was MISSED rather than silently absorbed.
     _missed_steer = result.get("pending_steer")
     if isinstance(_missed_steer, str) and _missed_steer.strip():
         entry["missed_steer"] = _missed_steer
+        _miss_note = ("[steer did not land — the subagent finished before it could " f"be delivered: {_missed_steer}]")
+        entry["summary"] = f"{summary}\n\n{_miss_note}" if summary else _miss_note
     return entry
-
-
-def missed_steer_note(steer: str) -> str:
-    """The parent-facing line for a steer accepted after the child's last delivery boundary."""
-    return f"[steer did not land — the subagent finished before it could be delivered: {steer}]"
 
 
 def _is_image_url(ref: str) -> bool:
@@ -1139,11 +1125,10 @@ class _ChildRun:
     ) -> dict[str, Any]:
         """Shared tail of every failure path: emit ``subagent.complete`` (``status`` defaults to the entry's), note
         the steer text that won the race with the failure, report the worktree."""
-        steer = redact_child_text(late_steer, force=False) if late_steer else None
         _safe_progress(
-            self.child_progress_cb, "subagent.complete", preview=with_missed_steer_note(redact_child_text(preview, force=False), steer),
-            status=status or entry["status"], duration_seconds=entry["duration_seconds"],
-            summary=with_missed_steer_note(redact_child_text(summary, force=False), steer) if summary is not None else None,
+            self.child_progress_cb, "subagent.complete", preview=redact_child_text(preview, force=False), status=status or entry["status"],
+            duration_seconds=entry["duration_seconds"],
+            summary=redact_child_text(summary, force=False) if summary is not None else None,
         )
         _append_missed_steer(entry, late_steer)
         return self.attach_worktree(entry)
@@ -1396,7 +1381,7 @@ class _ChildRun:
         child = self.child
         # Parent copy + live progress: honour security.redact_secrets=false (persistence boundaries force).
         entry.update(redact_child_result(entry, getattr(child, "_delegate_output_schema", None), force=False))
-        summary, steer = entry["summary"], missed_steer_of(entry)  # both redacted above
+        summary = entry["summary"]
         _files_read: list = []
         with _quiet(None):
             _files_read = list(file_state.known_reads(self.child_task_id))[:40]
@@ -1404,12 +1389,10 @@ class _ChildRun:
         with _quiet(None):
             _files_written_map = file_state.writes_since("", self.wall_start, [])  # all writes since wall_start
         complete_kwargs: dict[str, Any] = {
-            # The missed-steer note rides after the clipped text (never inside ``entry['summary']``), so the clip
-            # cannot cut it off.
-            "preview": with_missed_steer_note(summary[:160] if summary else entry.get("error", ""), steer),
+            "preview": summary[:160] if summary else entry.get("error", ""),
             "status": entry["status"],
             "duration_seconds": duration,
-            "summary": with_missed_steer_note(summary[:500] if summary else entry.get("error", ""), steer),
+            "summary": summary[:500] if summary else entry.get("error", ""),
             "input_tokens": _num(getattr(child, "session_prompt_tokens", 0)),
             "output_tokens": _num(getattr(child, "session_completion_tokens", 0)),
             "reasoning_tokens": _num(getattr(child, "session_reasoning_tokens", 0)),

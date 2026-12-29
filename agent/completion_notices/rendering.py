@@ -15,7 +15,6 @@ from agent.compaction._scaffolding import HOOK_WAKE_PREFIX
 from agent.error_classifier_missing_model import names_missing_model
 from agent.subagents import config as delegate_tool_config
 from agent.subagents.receipts import receipt_lines
-from agent.subagents.steer_notice import missed_steer_note, missed_steer_of
 
 _DONE = ("completed", "success")
 _REASON_STATUS = {"lost": "marked lost because the process backend disappeared"}
@@ -251,25 +250,21 @@ def _auto_resume_lines(r: dict) -> list[str]:
     return [notice_line(str(r["subagent_id"]), r["auto_resume"])]
 
 
-def _schema_lines(entry: dict) -> list[str]:
+def _schema_lines(entry: dict, status: str) -> list[str]:
     """Name a failed output_schema verdict: a "completed" child whose answer broke the declared
-    contract must not read as a clean result to a parent that gates on the schema."""
-    if entry.get("schema_valid") is not False:
+    contract must not read as a clean result to a parent that gates on the schema. A child that never
+    finished has no answer to judge, so its own failure stands alone. The errors quote the answer's
+    keys and values, so they are the child's words: one short line each, inside the frame."""
+    if status not in _DONE or entry.get("schema_valid") is not False:
         return []
-    errors = entry.get("schema_errors") or []
-    return [
-        "SCHEMA: invalid — the final answer does not satisfy the declared output_schema"
-        + (" (after 1 retry)" if entry.get("schema_retries") else "")
-        + "; the text below is the raw, UNVALIDATED answer.",
-        *(f"  - {error}" for error in errors[:10]),
-    ]
-
-
-def _missed_steer_lines(entry: dict) -> list[str]:
-    """A steer accepted after the child's last delivery boundary, from the typed ``missed_steer`` field: the child
-    runner never puts it in the summary or error text, whatever the schema verdict or status."""
-    steer = missed_steer_of(entry)
-    return [missed_steer_note(steer)] if steer else []
+    lines = ["SCHEMA: invalid — the final answer does not satisfy the declared output_schema"
+             + (" (after 1 retry)" if entry.get("schema_retries") else "")
+             + "; the text below is the raw, UNVALIDATED answer."]
+    errors = [" ".join(str(error).split()) for error in (entry.get("schema_errors") or [])[:10]]
+    if errors:
+        lines.append(_frame_subagent_text("Schema errors:\n" + "\n".join(
+            f"  - {error[:299]}…" if len(error) > 300 else f"  - {error}" for error in errors)))
+    return lines
 
 
 def _notice_lines(results) -> list[str]:
@@ -309,7 +304,6 @@ def _format_task_failure_notice(evt: dict, deleg_id: str) -> str:
         f"Task: {goal}" if goal else "",
         f"Status: {r.get('status', '?')}   Duration: {r.get('duration_seconds', '?')}s" + (f"\nError: {err}" if err else ""),
     ]
-    lines.extend(_missed_steer_lines(r))
     if r.get("live_transcript"):
         lines.append(f"Live transcript: {r['live_transcript']}")
     return "\n".join(line for line in lines if line)
@@ -377,7 +371,7 @@ def _format_batch_delegation(evt: dict, deleg_id: str, completed_at: float) -> s
                 lines.append(_TRUNCATED_SUMMARY_NOTE)
             elif r_incomplete:
                 lines.append(_INCOMPLETE_SUMMARY_NOTE)
-            lines += [_frame_subagent_text(r_summary), *_missed_steer_lines(r)]
+            lines.append(_frame_subagent_text(r_summary))
         elif r_summary:
             if r_error:
                 lines.append(f"({r_status}: {r_error})")
@@ -443,7 +437,6 @@ def _format_async_delegation(evt: dict) -> str:
             lines.append(_INCOMPLETE_SUMMARY_NOTE)
         # A manual cron run's text is Hermes' own run report (tools/cronjob_tools.py), not a child's summary.
         lines.append(summary if evt.get("role") == "cron_run" else _frame_subagent_text(summary))
-        lines += _missed_steer_lines(evt)
     else:
         if status == "interrupted":
             lines.append("The subagent was interrupted before completing" + (f": {error}" if error else "."))
