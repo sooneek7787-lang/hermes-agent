@@ -1588,4 +1588,4 @@ def context_compression_timed_out(agent: Any) -> bool:
         with lock:
             if isinstance(state, _CompressionTimeoutState):
                 return state.timed_out is True
-    return compression_timeout_mirror(agent)
+    return agent._last_compression_timed_out is True

@@ -240,15 +240,8 @@ def native_compaction_context_management(agent: Any, *, is_codex_backend: bool, 
     if not trusted_proxy and not is_direct_openai_route(agent.base_url, is_codex_backend=is_codex_backend):
         return None
 
-    configured = agent.codex_responses_compact_threshold
-    if is_codex_backend and _positive_int(configured, reject=(bool, float)) is None and (
-            0 < plan.threshold_tokens < plan.context_window):
-        # Hermes asks for the checkpoint itself at its own trigger (``try_native_manual_compaction``). The server's own
-        # trigger stays above it as a net: a checkpoint it writes unasked holds every user message word for word,
-        # and the replay adds them again, so each one is larger than the last until every reply compacts.
-        threshold = (plan.threshold_tokens + plan.context_window) // 2
-    else:
-        threshold = resolve_compact_threshold(configured, plan.threshold_tokens)
+    threshold = resolve_compact_threshold(agent.codex_responses_compact_threshold,
+                                          plan.threshold_tokens)
     return [{"type": "compaction", "compact_threshold": threshold}]
 
 
@@ -715,11 +708,9 @@ def try_native_manual_compaction(
         from agent.codex_runtime import _consume_codex_event_stream
         from agent.memory_provider import spawn_context_thread
         from agent.sdk_transform_bypass import bypass_sdk_request_transform
-        from agent.turn_context import effective_system_prompt
         from agent.turn_surface_tools import request_tools
 
-        # The instructions of a normal turn: they key the prompt cache.
-        sys_prompt = effective_system_prompt(agent, agent._cached_system_prompt or system_message)
+        sys_prompt = system_message or agent._cached_system_prompt or ""
         api_messages = ([{"role": "system", "content": sys_prompt}] if sys_prompt else []) + list(messages)
         api_messages = agent._prepare_messages_for_non_vision_model(api_messages)
         transport = agent._get_transport()

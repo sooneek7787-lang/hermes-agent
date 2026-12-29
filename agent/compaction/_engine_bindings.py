@@ -43,7 +43,7 @@ def context_engine_session_db(agent, session_db):
 
     if type(agent.context_compressor) is ContextCompressor or not isinstance(session_db, Persistence):
         return session_db
-    plugin_db = engine_session_db(agent)
+    plugin_db = agent._context_engine_session_db
     if plugin_db is None:
         import hermes_state
 
@@ -54,9 +54,7 @@ def context_engine_session_db(agent, session_db):
 
 def close_context_engine_session_db(agent):
     """Close the plugin context engine's ``SessionDB`` this agent opened, if any."""
-    from agent.compaction.host_defaults import engine_session_db
-
-    plugin_db = engine_session_db(agent)
+    plugin_db, agent._context_engine_session_db = agent._context_engine_session_db, None
     if plugin_db is not None:
         agent._context_engine_session_db = None
         plugin_db.close()
@@ -91,12 +89,11 @@ def _notify_context_engine_compression_complete(agent: Any, *, new_session_id: s
 
 def _queue_context_engine_compression_notification(agent: Any, *, new_session_id: str, old_session_id: str) -> None:
     """Stage exactly one existing hook call for an outer host transaction."""
-    from agent.compaction.host_defaults import pending_engine_notice
     from agent.context_engine.host import DeferredEngineNotice
 
     # The slot ``agent.context_engine.host.PENDING_CONTEXT_ENGINE_NOTIFICATION`` names (declared on
     # ``CompactionHostDefaults``).
-    if isinstance(pending_engine_notice(agent), DeferredEngineNotice):
+    if isinstance(agent._pending_context_engine_compression_notification, DeferredEngineNotice):
         raise RuntimeError("a compression notification is already pending")
     agent._pending_context_engine_compression_notification = DeferredEngineNotice(
         agent, lambda: _facade()._notify_context_engine_compression_complete(
@@ -105,10 +102,8 @@ def _queue_context_engine_compression_notification(agent: Any, *, new_session_id
 
 def finalize_context_engine_compression_notification(agent: Any, *, committed: bool) -> bool:
     """Emit or discard a deferred notification; repeated calls are no-ops."""
-    from agent.compaction.host_defaults import pending_engine_notice
     from agent.context_engine.host import DeferredEngineNotice
 
-    pending = pending_engine_notice(agent)
-    if pending is not None:
-        agent._pending_context_engine_compression_notification = None
+    pending, agent._pending_context_engine_compression_notification = (
+        agent._pending_context_engine_compression_notification, None)
     return pending.settle(committed) if isinstance(pending, DeferredEngineNotice) else False

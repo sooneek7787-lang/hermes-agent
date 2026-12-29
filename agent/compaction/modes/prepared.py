@@ -65,7 +65,7 @@ import sys
 import threading
 import time
 from dataclasses import dataclass, field, replace
-from typing import Any, Callable, Optional
+from typing import Any, Callable, Optional, Protocol, runtime_checkable
 
 logger = logging.getLogger(__name__)
 
@@ -220,25 +220,19 @@ def prefix_identities(messages: list[dict[str, Any]], end: int) -> tuple[_Identi
     return tuple(_message_identity(msg) for msg in messages[:end])
 
 
-def _preparing_engine(compressor: Any) -> Any:
-    """*compressor* when it can prepare (``PreparedEngine``), else None."""
-    from agent.compaction.protocols import PreparedEngine
-    return compressor if isinstance(compressor, PreparedEngine) else None
+@runtime_checkable
+class _CompressorOwner(Protocol):
+    """An agent that owns a context engine. The release/save/forget hooks and ``hand_over`` are also handed
+    ``None`` or the gateway agent cache's pending sentinel (no agent yet), which own none."""
+
+    context_compressor: Any
 
 
 def _prepared_state(compressor: Any) -> Any:
-    """The ``prepared_compaction`` slot of an engine that can prepare, else None."""
-    engine = _preparing_engine(compressor)
-    return engine.prepared_compaction if engine is not None else None
+    """The ``prepared_compaction`` slot of an engine that can prepare (``PreparedEngine``), else None."""
+    from agent.compaction.protocols import PreparedEngine
 
-
-def _agent_prepared(agent: Any) -> tuple[Any, Any]:
-    """``(engine, prepared state)`` of *agent*. The release/save/forget hooks and ``hand_over`` are also handed
-    ``None`` or the gateway agent cache's pending sentinel (no agent yet), which own no engine: ``(None, None)``."""
-    from agent.compaction.host_defaults import context_engine_of
-
-    compressor = context_engine_of(agent)
-    return compressor, _prepared_state(compressor)
+    return compressor.prepared_compaction if isinstance(compressor, PreparedEngine) else None
 
 
 def _output_cap_inputs(agent: Any) -> tuple[Any, ...]:
@@ -317,7 +311,9 @@ def _matching_running_pass(
     compressor: Any, prepared: PreparedCompaction, messages: list[dict[str, Any]], session_id: str,
 ) -> Optional[_PendingPass]:
     """The running pass whose window still splices into *messages* at the tail cut compress() would take."""
-    engine = _preparing_engine(compressor)
+    from agent.compaction.protocols import PreparedEngine
+
+    engine = compressor if isinstance(compressor, PreparedEngine) else None
     if engine is not None:
         working, _pruned, start, _end = engine._plan_compaction_window(messages)
     else:
@@ -750,6 +746,7 @@ class PreparedCompaction:
         return entry, None
 
     def _blocked(self, agent: Any, compressor: Any, origin: str) -> bool:
+        from agent.compaction.protocols import PreparedEngine
         from agent.compaction.route_plan import route_plan_for_agent
 
         plan = route_plan_for_agent(agent, compressor=compressor)
@@ -762,7 +759,7 @@ class PreparedCompaction:
         if (
             compressor.awaiting_real_usage_after_compression
             or compressor._fallback_compression_streak >= 2
-            or ((engine := _preparing_engine(compressor)) is not None and engine._refill_watch.tripped)
+            or (isinstance(compressor, PreparedEngine) and compressor._refill_watch.tripped)
         ):
             return True  # no real usage yet, summary model benched, or rapid-refill pause active
         tokens = compressor.last_prompt_tokens
@@ -869,7 +866,7 @@ class PreparedCompaction:
                 entry = PreparedSummary(
                     window.session_id, window.compress_start, window.compress_end, window.identities,
                     summary, worker._previous_summary,
-                    call_state=SummaryCallState.of(worker),
+                    call_state=_summary_call_state(worker),
                     telemetry={key: telemetry.get(key) for key in _SUMMARY_CALL_TELEMETRY},
                 )
                 logger.info("prepared compaction: pass completed session=%s window=%d-%d in %.1fs",
@@ -906,10 +903,43 @@ class PreparedCompaction:
             )
 
 
+def _summary_call_state(worker: Any) -> dict[str, Any]:
+    """``_SUMMARY_CALL_STATE`` of the worker copy (a ``ContextCompressor``, which sets every one in ``__init__``)."""
+    return {
+        "summary_model": worker.summary_model,
+        "_last_aux_model_failure_error": worker._last_aux_model_failure_error,
+        "_last_aux_model_failure_model": worker._last_aux_model_failure_model,
+        "_last_aux_resolved_model": worker._last_aux_resolved_model,
+    }
+
+
+def _apply_summary_call_state(compressor: Any, call_state: dict[str, Any]) -> None:
+    """Carry a pass's ``_SUMMARY_CALL_STATE`` (as ``_summary_call_state`` recorded it) onto the live compressor."""
+    if "summary_model" in call_state:
+        compressor.summary_model = call_state["summary_model"]
+    if "_last_aux_model_failure_error" in call_state:
+        compressor._last_aux_model_failure_error = call_state["_last_aux_model_failure_error"]
+    if "_last_aux_model_failure_model" in call_state:
+        compressor._last_aux_model_failure_model = call_state["_last_aux_model_failure_model"]
+    if "_last_aux_resolved_model" in call_state:
+        compressor._last_aux_resolved_model = call_state["_last_aux_resolved_model"]
+
+
+def _pass_failure_class(worker: Any) -> str:
+    """The class an inline attempt logs for this failed summary call: a terminal failure first."""
+    from agent.compaction.context_compressor import _TERMINAL_SUMMARY_FAILURES
+
+    terminal = next((cls for flag, cls, _ in _TERMINAL_SUMMARY_FAILURES if getattr(worker, flag, False)), None)
+    return terminal or (worker._active_compression_telemetry or {}).get("failure_class") or "summary_generation_failed"
+
+
 def release_for_agent(agent: Any) -> None:
     """The agent is being released (cache eviction, rewind, close): no compaction of it can splice the summary,
     so a completed one is saved for the session's next agent and a running pass is cancelled."""
-    compressor, prepared = _agent_prepared(agent)
+    if not isinstance(agent, _CompressorOwner):
+        return
+    compressor = agent.context_compressor
+    prepared = _prepared_state(compressor)
     if prepared is not None:
         prepared.save(compressor, "agent released", "agent_released")
 
@@ -917,7 +947,10 @@ def release_for_agent(agent: Any) -> None:
 def revalidate_for_agent(agent: Any) -> None:
     """*agent*'s transcript was cut back in place (it keeps serving the session): its held summary or running
     pass is checked against the cut transcript at the next pass hook."""
-    _, prepared = _agent_prepared(agent)
+    if not isinstance(agent, _CompressorOwner):
+        return
+    compressor = agent.context_compressor
+    prepared = _prepared_state(compressor)
     if prepared is not None:
         prepared.revalidate()
 
@@ -925,7 +958,10 @@ def revalidate_for_agent(agent: Any) -> None:
 def save_for_agent(agent: Any) -> None:
     """A chat switch (/resume, /branch) on *agent*, before it rebinds: save the completed summary of the chat it
     leaves on that session's row, for when the user comes back."""
-    compressor, prepared = _agent_prepared(agent)
+    if not isinstance(agent, _CompressorOwner):
+        return
+    compressor = agent.context_compressor
+    prepared = _prepared_state(compressor)
     if prepared is not None:
         prepared.save(compressor, "chat switched", "chat_closed")
 
@@ -945,7 +981,10 @@ def forget_saved(store: Any, session_id: Optional[str]) -> None:
 
 def forget_for_agent(agent: Any) -> None:
     """/new or /reset on *agent*'s chat: drop its summary and delete the one saved for the session it leaves."""
-    compressor, prepared = _agent_prepared(agent)
+    if not isinstance(agent, _CompressorOwner):
+        return
+    compressor = agent.context_compressor
+    prepared = _prepared_state(compressor)
     if prepared is not None:
         prepared.forget(compressor)
 
@@ -955,8 +994,15 @@ def hand_over(source: Any, target: Any) -> None:
     prepared: *target*'s compressor gets the state, a running pass included, so its compaction splices or
     waits for it under the rules of ``take``, and *target*'s release (not *source*'s eviction) discards
     what is left. *source* keeps empty state. A no-op unless both compressors have prepared state."""
-    (live, state), (detached, target_state) = _agent_prepared(source), _agent_prepared(target)
-    if state is None or target_state is None:
+    from agent.compaction.protocols import PreparedEngine
+
+    if not isinstance(source, _CompressorOwner) or not isinstance(target, _CompressorOwner):
+        return
+    live, detached = source.context_compressor, target.context_compressor
+    if not isinstance(live, PreparedEngine) or not isinstance(detached, PreparedEngine):
+        return
+    state = live.prepared_compaction
+    if state is None or detached.prepared_compaction is None:
         return
     detached.prepared_compaction, live.prepared_compaction = state, PreparedCompaction()
 
@@ -974,9 +1020,8 @@ def adopt(compressor: Any, prepared: PreparedSummary) -> None:
                 state._taken = None
             state.spliced_attempt_id = telemetry.get("attempt_id") if isinstance(telemetry, dict) else None
     compressor._record_summary_success(prepared.body)
-    if not prepared.restored:  # a pre-update pass recorded a dict: apply_call_state reads both
-        from agent.compaction.modes.summary_call_state import apply_call_state
-        apply_call_state(compressor, prepared.call_state)
+    if not prepared.restored:
+        _apply_summary_call_state(compressor, prepared.call_state)
     if isinstance(telemetry, dict):
         telemetry.update({key: value for key, value in prepared.telemetry.items() if value is not None})
         telemetry["prepared_summary"] = True
@@ -986,7 +1031,10 @@ def adopt(compressor: Any, prepared: PreparedSummary) -> None:
 
 def maybe_prepare(agent: Any, messages: list[dict[str, Any]], *, origin: str) -> Optional[threading.Thread]:
     """Turn-loop hook; a no-op unless ``compression.prepare_ahead`` gave the compressor state."""
-    compressor, state = _agent_prepared(agent)
+    if not isinstance(agent, _CompressorOwner):
+        return None
+    compressor = agent.context_compressor
+    state = _prepared_state(compressor)
     if state is None:
         return None
     compressor.adopt_main_credential(agent)  # the worker copy summarizes with the key the agent sends now (#138469)

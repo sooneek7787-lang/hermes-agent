@@ -669,11 +669,6 @@ class RuntimeSessionCompressionMixin:
 
     def set_compression_count(self, session_id, count):
         self._session(session_id)
-        if not self.owner_takes_compression_count():
-            # An older owner refuses the verb, and a refused journal entry would block every later write. Refused
-            # here instead: nothing left the process, and the compressor keeps the count in memory.
-            from agent.runtime_session_store import WorkerRPCRefused
-            raise WorkerRPCRefused('compression_count_unsupported')
         self._apply('compression.count', {'value': max(0, int(count))})
 
     def set_compression_recovery_deadline(self, session_id, deadline):
