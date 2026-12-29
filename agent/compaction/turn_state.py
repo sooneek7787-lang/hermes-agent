@@ -20,9 +20,9 @@ Importing this module loads only the standard library.
 from __future__ import annotations
 
 from dataclasses import dataclass, field, fields
-from typing import Any, Optional
+from typing import Any, Optional, Protocol, runtime_checkable
 
-__all__ = ["CompactionTurnState", "CooldownResend", "SessionStamp"]
+__all__ = ["CompactionTurnState", "CooldownResend", "SessionStamp", "TurnStateHolder", "turn_state_of"]
 
 # ``(session_id, session-reset epoch)``: see ``preflight_flow._session_stamp``.
 SessionStamp = tuple[Any, int]
@@ -59,7 +59,16 @@ class CompactionTurnState:
     request_pressure_anchored: bool = False
     deferred_prepared_pass: bool = False
     native_compaction_rejected: bool = False
-    route_offload_checked: bool = False
+    # ``(prompt-cache clock event, display route)`` the route-change offload last checked
+    # (``stubs.route_change_offload``); None = never.
+    route_offload_checked: Optional[tuple[Any, tuple[str, str, str]]] = field(default=None, repr=False)
+    # The last attempt's flush-baseline verdict (``transcript_anchors.conversation_history_after_compression``):
+    # ``last_compression_attempt_recorded`` says an attempt ran since the turn began, and then
+    # ``last_compression_attempt_in_place`` is True (committed in place), False (rotated) or None (aborted, no
+    # boundary). ``last_compaction_in_place`` is the older whole-turn flag the gateway re-baselines on.
+    last_compression_attempt_recorded: bool = False
+    last_compression_attempt_in_place: Optional[bool] = None
+    last_compaction_in_place: bool = False
     checkpoint_gate_suppression_count: int = 0
     last_compression_timed_out: bool = False
     # Usage anchors are owned by ``agent.compaction.usage_anchor``; held opaquely here.
@@ -122,3 +131,20 @@ class CompactionTurnState:
         fresh = CompactionTurnState()
         for slot in fields(CompactionTurnState):
             setattr(self, slot.name, getattr(fresh, slot.name))
+
+
+@runtime_checkable
+class TurnStateHolder(Protocol):
+    """A host that keeps its ``CompactionTurnState`` on ``compaction_state`` (``AIAgent``; None until first use)."""
+
+    compaction_state: Optional[CompactionTurnState]
+
+
+def turn_state_of(host: Any) -> CompactionTurnState:
+    """``host``'s ``CompactionTurnState``, created on first use and kept on ``host.compaction_state``: the single
+    owner of that bookkeeping, for an ``AIAgent`` and for a bare test or gateway host alike."""
+    state = host.compaction_state if isinstance(host, TurnStateHolder) else None
+    if not isinstance(state, CompactionTurnState):
+        state = CompactionTurnState()
+        host.compaction_state = state
+    return state
