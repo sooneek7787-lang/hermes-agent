@@ -529,8 +529,8 @@ class GatewayTurnMixin(GatewayBackgroundMixin, GatewayTurnPrepareMixin, GatewayT
         return _consumer_cfg, _pause_typing_before_finalize
 
     @staticmethod
-    def _proxy_error_result(text: str) -> dict[str, Any]:
-        return {"final_response": text, "messages": [], "api_calls": 0, "tools": [], "completed": False, "failed": True, "error": text}
+    def _proxy_error_result(text: str, retryable: bool = True) -> dict[str, Any]:  # stamped: a link failure, never overflow
+        return stamp_failure({"final_response": text, "messages": [], "api_calls": 0, "tools": [], "completed": False, "failed": True, "error": text}, "gateway_connection", retryable)
 
     def _proxy_stream_consumer(self, source: SessionSource, event_message_id, _thread_metadata, _run_still_current):
         """Platform stream consumer for the proxy path when streaming is enabled, else ``None``."""
@@ -636,7 +636,7 @@ class GatewayTurnMixin(GatewayBackgroundMixin, GatewayTurnPrepareMixin, GatewayT
 
         full_response = ""
         _start = time.time()
-        saw_done, cut_off = False, ""  # cut_off: notice when the stream ends early (EOF w/o [DONE]) after text
+        saw_done, cut_off = False, ""  # cut_off: notice when the stream ends before [DONE] after text; a close error after [DONE] (the completion receipt) cuts nothing off
 
         def _consume_sse_line(line: str) -> bool:
             """Parse one SSE line into full_response; True when the terminal ``[DONE]`` was seen.
@@ -703,8 +703,8 @@ class GatewayTurnMixin(GatewayBackgroundMixin, GatewayTurnPrepareMixin, GatewayT
             raise
         except Exception as e:
             logger.error("Proxy connection error to %s: %s", safe_proxy_url_for_log(proxy_url), describe_proxy_error(e, proxy_url) or e)
-            cut_off = t("gateway.proxy.connection_error", error=describe_proxy_error(e, proxy_url) or e)
-            if not full_response:
+            cut_off = "" if saw_done else t("gateway.proxy.connection_error", error=describe_proxy_error(e, proxy_url) or e)
+            if not full_response and not saw_done:
                 return self._proxy_error_result(cut_off)
         finally:
             if _stream_consumer:
