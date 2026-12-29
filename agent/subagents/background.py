@@ -1493,7 +1493,7 @@ def completion_event(record: dict[str, Any], result: dict[str, Any], status: str
             **({"api_calls": result["api_calls"]} if result.get("api_calls") is not None else {}),
             "duration_seconds": result.get("duration_seconds", round(completed_at - dispatched_at, 2)),
             **{k: result[k] for k in _SCHEMA_KEYS if k in result},
-            # A schema-valid summary stays exact, so a late steer rides beside it (see ``_missed_steer_lines``).
+            # The late steer is a typed field beside the summary (see ``_missed_steer_lines``).
             **({"missed_steer": result["missed_steer"]} if result.get("missed_steer") else {})}
     evt = {
         "type": "async_delegation", "delegation_id": record.get("delegation_id"),
