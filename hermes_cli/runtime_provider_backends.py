@@ -503,3 +503,43 @@ def _preview_login(rp, route: str, model: str, model_cfg: dict[str, Any], login:
     entry = PooledCredential.from_dict(route, login)
     api_mode, url = rp._pool_entry_mode_and_url(route, entry, model_cfg, model, rp._pool_entry_base_url(entry).rstrip("/"))
     return str(rp._runtime(route, api_mode, rp._finalize_base_url(route, api_mode, url), "")["base_url"] or "").rstrip("/")
+
+
+def pickable_login_urls(rp, route: str, model: Optional[str], model_cfg: dict[str, Any]) -> set[Optional[str]]:
+    """The endpoints of the stored logins ``_resolve_from_pool`` may pick for *route* now; empty when it can pick none, and
+    None among them for a login with a placeholder key, which startup picks and then leaves for the configured URL.
+    Under ``fill_first`` that is one login. The other strategies move on with every start, the one that made a running
+    child included, so any eligible login counts. The rows are the ones startup hydrates (``hydrate_pool_rows``), made in
+    memory only: none is saved, probed, refreshed or counted. A login whose saved URL cannot be read is skipped, and so
+    is a due one the pick passes over because it cannot be refreshed."""
+    from agent.credential_pool import STRATEGY_FILL_FIRST, PooledCredential, get_pool_strategy
+    from agent.credential_pool.pool import pick_skips_unrefreshable
+    from agent.credential_pool.seeding import _profile_seeds_pool, hydrate_pool_rows
+    from agent.credential_pool_selection import eligible_pool_entries
+    from hermes_cli.config_store import without_config_backups
+
+    if _profile_seeds_pool(route):
+        return set()  # the profile may validate or exchange keys over the network; the configured URL decides
+    try:
+        rows = [row for row in rp.auth_mod.read_credential_pool(route) if isinstance(row, dict)]
+        entries = [PooledCredential.from_dict(route, row) for row in rows]
+        with without_config_backups():
+            hydrate_pool_rows(route, entries, {entry.id for entry in entries}, offline=True)
+        eligible = [entry for entry in eligible_pool_entries(sorted(entries, key=lambda entry: entry.priority), model=model or None)
+                    if not pick_skips_unrefreshable(route, entry)]
+    except Exception as exc:  # health: allow BLE001 -- startup goes on without a pool it cannot load (_optional_runtime_pool)
+        logger.debug("Stored %s logins unreadable: %s", route, type(exc).__name__)
+        return set()
+    if get_pool_strategy(route) == STRATEGY_FILL_FIRST:
+        eligible = eligible[:1]
+    effective_model = rp._effective_model(model_cfg, model)
+    urls: set[Optional[str]] = set()
+    for entry in eligible:
+        if not rp.has_usable_secret(rp._pool_entry_api_key(entry)):
+            urls.add(None)
+            continue
+        try:
+            urls.add(_login_url(rp, route, effective_model, model_cfg, entry))
+        except (AttributeError, TypeError, ValueError) as exc:  # a hand-edited base_url startup cannot use either
+            logger.debug("Stored %s login %s has an unusable URL: %s", route, entry.id, type(exc).__name__)
+    return urls
