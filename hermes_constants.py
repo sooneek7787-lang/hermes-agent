@@ -248,11 +248,22 @@ def _warn_profile_fallback_once() -> None:
 
 
 def get_hermes_home() -> Path:
-    """Hermes home: context-local override → ``HERMES_HOME`` env var → platform default."""
+    """Hermes home: context-local override → ``HERMES_HOME`` env var → sticky profile → platform default."""
     override = get_hermes_home_override()
     if override:
         return Path(override)  # Bound profile directories are literal; expand at the input boundary.
     if not os.environ.get("HERMES_HOME", "").strip():
+        # Resolve sticky active_profile before falling back to the default (issue #18594).
+        fallback = _get_platform_default_hermes_home()
+        active_path = fallback / "active_profile"
+        try:
+            active = active_path.read_text(encoding="utf-8-sig").strip() if active_path.exists() else ""
+        except (OSError, UnicodeDecodeError):
+            active = ""
+        if active and active != "default":
+            profile_home = fallback / "profiles" / active
+            if profile_home.is_dir():
+                return profile_home
         _warn_profile_fallback_once()
     return get_process_hermes_home()
 
