@@ -31,8 +31,8 @@ OUTPUT = DOCS / "reference" / "settings.md"
 # Flags that override one setting for one launch -> the setting. Not listed: a flag that saves its value
 # (``hermes webapp --port``) or that has no setting behind it.
 FLAGS: dict[str, str] = {
-    "--model": "model",
-    "--provider": "model",
+    "--model": "model.default",
+    "--provider": "model.provider",
     "--reasoning": "agent.reasoning_effort",
     "--max-turns": "agent.max_turns",
     "--run-budget": "agent.run_budget_seconds",
@@ -45,6 +45,16 @@ FLAGS: dict[str, str] = {
     "--native": "display.tui_native",
 }
 
+# Fields of the ``model:`` section. DEFAULT_CONFIG ships it as an empty string, so its walk cannot see them.
+MODEL_FIELDS = (
+    "aliases", "api_key", "api_mode", "auth_mode", "base_url", "codex_bin", "context_length", "default",
+    "default_headers", "entra", "extra_headers", "key_env", "lmstudio_load_mode", "ollama_num_ctx", "openai_runtime",
+    "persist_switch_by_default", "provider", "reasoning_efforts", "streaming", "supports_vision",
+    "switch_context_confirm_tokens")
+
+# The gateway applies config.yaml at startup, then reloads .env on each turn.
+_RELOADED = "a value in `.env` wins again after the gateway's first message, unless it serves several profiles"
+
 # (setting, variable, the variable beats config.yaml or a note when neither side always wins, file that reads it)
 SINGLE_ENV: tuple[tuple[str, str, bool | str, str], ...] = (
     ("agent.max_turns", "HERMES_MAX_ITERATIONS", False, "gateway/run.py"),
@@ -55,14 +65,18 @@ SINGLE_ENV: tuple[tuple[str, str, bool | str, str], ...] = (
     ("cron.session_db_timeout_seconds", "HERMES_CRON_SESSION_DB_TIMEOUT", True, "cron/scheduler_script.py"),
     ("display.busy_steer_ack_enabled", "HERMES_GATEWAY_BUSY_STEER_ACK_ENABLED", True, "gateway/run.py"),
     ("display.language", "HERMES_LANGUAGE", True, "agent/i18n.py"),
+    ("model.provider", "HERMES_INFERENCE_PROVIDER", False, "hermes_cli/runtime_provider.py"),
     ("gateway.platform_connect_timeout", "HERMES_GATEWAY_PLATFORM_CONNECT_TIMEOUT", True, "gateway/run.py"),
     ("gateway.respawn_storm.max_starts", "HERMES_GATEWAY_MAX_STARTS", True, "hermes_cli/gateway.py"),
     ("gateway.respawn_storm.window_seconds", "HERMES_GATEWAY_START_WINDOW_S", True, "hermes_cli/gateway.py"),
     ("gateway.startup_watchdog", "HERMES_STARTUP_WATCHDOG", True, "hermes_startup_watchdog.py"),
+    ("gateway.startup_watchdog_timeout_seconds", "HERMES_STARTUP_WATCHDOG_TIMEOUT_S", True, "hermes_startup_watchdog.py"),
+    ("gateway.trust_recent_files_seconds", "HERMES_MEDIA_TRUST_RECENT_SECONDS", _RELOADED, "gateway/run.py"),
     ("hooks_auto_accept", "HERMES_ACCEPT_HOOKS", "can only turn it on", "agent/shell_hooks/consent.py"),
     ("openrouter.response_cache", "HERMES_OPENROUTER_CACHE", True, "agent/auxiliary_client.py"),
     ("openrouter.response_cache_ttl", "HERMES_OPENROUTER_CACHE_TTL", True, "agent/auxiliary_client.py"),
     ("security.redact_secrets", "HERMES_REDACT_SECRETS", "wins in terminal commands", "gateway/run.py"),
+    ("timezone", "HERMES_TIMEZONE", "wins outside the gateway", "hermes_time.py"),
     ("vertex.project_id", "VERTEX_PROJECT_ID", True, "agent/vertex_adapter.py"),
     ("vertex.region", "VERTEX_REGION", True, "agent/vertex_adapter.py"),
 )
@@ -128,14 +142,15 @@ def settings() -> list[tuple[tuple[str, ...], Any]]:
 
 
 def without_default(defaults: set[str]) -> list[str]:
-    """Settings Hermes reads that ``DEFAULT_CONFIG`` leaves out: the known roots, the declared runtime
-    keys, and any key that has a flag or a variable."""
+    """Settings Hermes reads that ``DEFAULT_CONFIG`` leaves out: the known roots, the ``model:`` fields, the
+    declared runtime keys, and any key that has a flag or a variable."""
     from hermes_cli.config import _EXTRA_KNOWN_ROOT_KEYS
     from hermes_cli.config_runtime_keys import CORE_RUNTIME_KEYS
     from tools.tool_backend_helpers import selection_config_keys
 
     sections = {key.split(".")[0] for key in defaults}
-    read = {*_EXTRA_KNOWN_ROOT_KEYS, *CORE_RUNTIME_KEYS, *selection_config_keys(), *environment(), *FLAGS.values()}
+    read = {*_EXTRA_KNOWN_ROOT_KEYS, *CORE_RUNTIME_KEYS, *selection_config_keys(), *environment(), *FLAGS.values(),
+            *(f"model.{field}" for field in MODEL_FIELDS)}
     return sorted(key for key in read - defaults if key not in sections)
 
 
@@ -156,11 +171,14 @@ def environment() -> dict[str, list[tuple[str, bool | str]]]:
     from gateway.media_policy import _ALLOW_DIRS_ENV, _FLAG_ENVS
     from hermes_cli.terminal_env import TERMINAL_CONFIG_ENV_MAP
 
-    rows: list[tuple[str, str, bool | str]] = [(f"terminal.{key}", env, False) for key, env in TERMINAL_CONFIG_ENV_MAP.items()]
-    source = (ROOT / current_path("gateway/run.py")).read_text(encoding="utf-8")
-    rows += [(f"{section}.{key}", env, False) for name, section in _GATEWAY_BRIDGES.items()
+    rows: list[tuple[str, str, bool | str]] = [
+        (f"terminal.{key}", env, "used unless `config.yaml` names a real folder" if key == "cwd" else False)
+        for key, env in TERMINAL_CONFIG_ENV_MAP.items()]
+    source = (ROOT / current_path("gateway/run.py")).read_text(encoding="utf-8-sig")
+    # config.yaml wins at startup; each turn reloads .env, then restores only max_turns and sessions.*
+    rows += [(f"{section}.{key}", env, False if section == "sessions" else _RELOADED) for name, section in _GATEWAY_BRIDGES.items()
              for key, env in _source_dict(source, name).items() if env not in _INTERNAL_ENV]
-    rows += [(f"gateway.{key}", env, True) for key, env in (*_FLAG_ENVS, ("media_delivery_allow_dirs", _ALLOW_DIRS_ENV))]
+    rows += [(f"gateway.{key}", env, "wins, except in a profile the gateway also serves") for key, env in (*_FLAG_ENVS, ("media_delivery_allow_dirs", _ALLOW_DIRS_ENV))]
     rows += [(key, env, wins) for key, env, wins, _reader in SINGLE_ENV]
     found: dict[str, list[tuple[str, bool | str]]] = {}
     for key, env, wins in rows:
@@ -255,7 +273,7 @@ def main() -> int:
     args = parser.parse_args()
     text, shown = build(), OUTPUT.relative_to(ROOT).as_posix()
     if args.check:
-        if not OUTPUT.exists() or OUTPUT.read_text(encoding="utf-8") != text:
+        if not OUTPUT.exists() or OUTPUT.read_text(encoding="utf-8-sig") != text:
             print(f"{shown} is stale: run scripts/gen_settings_reference.py")
             return 1
         return 0
