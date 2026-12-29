@@ -986,8 +986,7 @@ class ContextCompressor(
         runtime_changed = (model, provider, base_url, api_mode) != (self.model, self.provider, self.base_url, self.api_mode)
         self.model, self.base_url, self.api_key, self.provider, self.api_mode = model, base_url, api_key, provider, api_mode
         self.context_length = context_length
-        # max_tokens=None means "unspecified": keep the existing output reservation.
-        # A switch that genuinely changes the output budget passes the new value explicitly. (#43547)
+        # None keeps the reservation (same-route recompute, #43547); a route change calls set_output_reservation first.
         if max_tokens is not None:
             self.max_tokens = self._coerce_max_tokens(max_tokens)
         if runtime_changed:
