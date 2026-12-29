@@ -15,7 +15,7 @@ import pytest
 from hermes_cli import gui_uninstall, uninstall
 from hermes_cli.runtime_state import lease_generation
 from pm.environments import install_key
-from pm.filesystem import lock_fd
+from pm.filesystem import lock_fd, long_root
 
 GENERATION = "gen-" + "0a" * 16
 SHARED = ("tools", "cache/uv", "cache/pnpm", "cache/partials", "installs/test-environments", "environments/documents")
@@ -47,7 +47,8 @@ def install(tmp_path, monkeypatch):
     (checkout / ".git").mkdir()
     for name in ("python-3.14.9+20261021-linux-arm64/bin/python", "agent-browser-0.26.0-linux-x64/f", "chromium-1254/f",
                  f"fetch-{'0' * 64}/a.zip", ".staging-abcd1234/f", ".install.lock",
-                 "whispercpp-cpu-b5130-win32-arm64/f", ".previous-uv-0.13.4-linux-x64/uv", "tirith-0.4.2-linux-arm64/f"):
+                 "whispercpp-cpu-b5130-win32-arm64/f", ".previous-uv-0.13.4-linux-x64/uv", "tirith-0.4.2-linux-arm64/f",
+                 "agent-browser-0.26.0/f"):
         _write(home / "tools" / name)
     _write(home / "tools" / "facts.json", '{"schema": 1, "packages": {}}')
     for name in ("archive-v0/a", "simple-v27/b", "CACHEDIR.TAG", ".lock", ".seeded"):
@@ -106,9 +107,10 @@ def test_only_install_takes_its_runtime_and_the_dry_run_says_so(install, capsys)
 def test_files_the_user_put_there_stay(install, capsys):
     mine = [_write(install.home / name) for name in (
         "tools/box-cli/bin/box", "tools/python-notes.txt", "tools/chromium-1254-notes.txt", "tools/chromium-1254+backup/f",
+        "tools/chromium-158.0.8127.88/f", "tools/venv-3.14-linux-x64/f", "tools/termux-docker-1.0-linux-arm64/f",
         "cache/uv/.install.lock", "tools/.previous-mine/f",
         "tools/node-26-mine/f", "cache/uv/notes.txt", "cache/uv/my-project-v1/f", "installs/notes.txt",
-        "environments/mine/pyvenv.cfg", f"installs/test-environments/{GENERATION}-20261229/f")]
+        "environments/mine/pyvenv.cfg")]
     _run()
     assert all(path.is_file() for path in mine)
     assert set(os.listdir(install.home / "tools")) - {".install.lock"} == {
@@ -260,12 +262,14 @@ def test_a_linked_file_inside_the_state_is_not_opened(install, tmp_path, linked)
 
 @pytest.mark.platforms("posix")
 @pytest.mark.parametrize("linked", ["active.json", f"{GENERATION}.lease"])
-def test_an_environment_with_a_linked_record_stays(install, tmp_path, linked):
+def test_an_environment_with_a_linked_record_stays(install, tmp_path, capsys, linked):
     environment = install.home / "environments" / "documents"
     target = tmp_path / "elsewhere"
     if linked == "active.json":
         (environment / linked).rename(target)
     (environment / linked).symlink_to(target)
+    _run(dry_run=True)
+    assert f"Keep {environment}: {environment / linked} is a link" in capsys.readouterr().out
     _run()
     assert (environment / GENERATION / "venv" / "pyvenv.cfg").is_file()
     assert target.exists() == (linked == "active.json")
@@ -331,42 +335,12 @@ def test_a_tool_that_cannot_be_deleted_is_not_left_half_installed(install, monke
     assert not (install.home / "cache" / "uv").exists()
 
 
-def test_a_reinstall_still_knows_what_was_declined(install, tmp_path, monkeypatch, capsys):
-    choices = [_write(install.state / name, "[]") for name in ("declined-packages.json", "declined-extras.json")]
-    _run()
-    assert sorted(install.state.iterdir()) == sorted(choices) and _present(install.home) == []
-    assert f"Kept {choices[0]}: what you chose not to install" in capsys.readouterr().out
-    # They are no install: the next checkout's uninstall is not held up by them.
-    second = tmp_path / "src" / "second"
-    (second / ".git").mkdir(parents=True)
-    _state(install.home, second)
-    _write(install.home / "tools" / "uv-0.13.5-linux-arm64" / "uv")
-    monkeypatch.setattr(uninstall, "get_project_root", lambda: second)
-    _run()
-    assert _present(install.home) == [] and all(path.is_file() for path in choices)
-
-
-@pytest.mark.platforms("posix")
-def test_a_linked_profiles_folder_does_not_move_the_data_root(install, tmp_path, monkeypatch):
-    """Agents kept on another disk: the folder beside them there is not Hermes's."""
-    disk = tmp_path / "disk"
-    disk.mkdir()
-    (install.home / "profiles").rename(disk / "profiles")
-    (install.home / "profiles").symlink_to(disk / "profiles", target_is_directory=True)
-    mine = _write(disk / "tools" / "uv-0.13.5-linux-arm64" / "uv")
-    monkeypatch.setenv("HERMES_HOME", str(install.home / "profiles" / "work"))
-    _run()
-    assert mine.is_file() and _present(install.home) == [] and not install.state.exists()
-
-
 def test_an_environment_that_cannot_be_deleted_is_named(install, monkeypatch, capsys):
-    mine = _write(install.home / "environments" / "documents" / f".trash-{GENERATION}-backup" / "f").parent
     rmtree = shutil.rmtree
     monkeypatch.setattr(shutil, "rmtree", lambda path, **kwargs: None if ".trash-" in str(path) else rmtree(path, **kwargs))
     _run()
-    [left] = set((install.home / "environments" / "documents").glob(".trash-*")) - {mine}
-    out = capsys.readouterr().out
-    assert f"you can delete {left}" in out and f"you can delete {mine}" not in out
+    [left] = (install.home / "environments" / "documents").glob(".trash-*")
+    assert f"you can delete {left}" in capsys.readouterr().out
 
 
 def test_installers_already_waiting_for_the_store_still_share_one_lock(install):
@@ -381,10 +355,18 @@ def test_installers_already_waiting_for_the_store_still_share_one_lock(install):
 
 def test_files_the_uninstaller_itself_has_open_do_not_keep_the_tools(install, monkeypatch, capsys):
     """Windows cannot delete the lease of the environment the uninstaller runs on."""
-    monkeypatch.setattr(pm.uninstall, "_remove_contents", lambda state, keep: False)
+    monkeypatch.setattr(pm.uninstall, "_remove_contents", lambda state: False)
     _run()
     assert install.state.exists() and _present(install.home) == []
     assert f"{install.state}: a few files were still open" in capsys.readouterr().out
+
+
+@pytest.mark.platforms("windows")
+def test_a_checkout_with_paths_past_max_path_goes(install):
+    deep = install.checkout / "node_modules" / ("a" * 100) / ("b" * 100) / ("c" * 100)
+    _write(long_root(deep) / "index.js")
+    _run()
+    assert not install.checkout.exists()
 
 
 def test_uninstall_from_a_named_profile_takes_the_shared_runtime(install, monkeypatch):

@@ -22,22 +22,20 @@ import time
 import uuid
 
 from hermes_cli.runtime_state import leased_by_others
-from pm.defaults import DECLINED_FILENAME, RETIRED_DEFAULTS
-from pm.environments import dependency_home_root, install_key, store_root
-from pm.extras import DECLINED_EXTRAS_FILENAME
+from hermes_constants import get_default_hermes_root
+from pm.defaults import RETIRED_DEFAULTS
+from pm.environments import install_key, store_root
 from pm.filesystem import is_junction, lock_path, long_root, remove_tree
 from pm.install_states import _install_lock, _is_orphan, _remove_contents, _unlink_locks
 from pm.operations import _reclaim, _selection
-from pm.package import InstallError
+from pm.package import InstallError, StatePackage
 from pm.registry import all_packages, get_package
 from pm.store import ALL_TARGETS
 
 _STATE = re.compile(r"[0-9a-f]{16}")
 _GENERATION = re.compile(r"gen-[0-9a-f]{32}")
 _ASIDE = r"\.reclaim-[0-9a-f]{32}"
-_POOL = re.compile(r"gen-[0-9a-f]{32}(\.lease|\.lock)?|\.trash-gen-[0-9a-f]{32}-[0-9a-f]{8}")
-# What the user chose not to install. A reinstall at the same path reads it, so it is data.
-_CHOICES = frozenset({DECLINED_FILENAME, DECLINED_EXTRAS_FILENAME})
+_POOL = re.compile(r"(\.trash-)?gen-[0-9a-f]{32}(\.lease|\.lock|-[0-9a-f]{8})?")
 _SIDE_ENVIRONMENT = re.compile(r"active\.json|\.install\.lock|" + _POOL.pattern)
 _UV_CACHE = re.compile(
     r"(archive|binaries|builds|environments|flat-index|git|interpreter|python|sdists|simple|wheels)-v\d+"
@@ -45,7 +43,7 @@ _UV_CACHE = re.compile(
     r"|\.seed-(marker-)?[a-z0-9_]{8}|\.seed-link-[0-9a-f]{32}|" + _ASIDE)
 _PNPM_CACHE = re.compile(r"store|cache|state|" + _ASIDE)
 _PARTIALS = re.compile(r"\.locks|[0-9a-f]{64}\.(part|ranges)|" + _ASIDE)
-_VERSION = r"b?\d+(\.\d+)*"
+_VERSION = r"b?\d+(\.\d+)*(\+[0-9a-z]+)?"
 # Packages PM no longer registers; an upgraded store may still hold them.
 _RETIRED = (*RETIRED_DEFAULTS, "tirith")
 _STORE_SCRATCH = (r"facts\.(json|corrupt)|\.install\.lock|\.publish-[a-z0-9_]{8}|fetch-[0-9a-f]{64}"
@@ -97,6 +95,16 @@ class _Folder:
             (ours if self.owned.fullmatch(child.name) and not _is_link(child) else rest).append(child)
         return ours, rest
 
+    def link(self, root: Path) -> Path | None:
+        """A link the folder is behind, or one in place of a lock, lease or selection PM would open."""
+        if behind := _behind_link(self.path, root):
+            return behind
+        # The paths PM opens, not a scan for their names: a volume may ignore case.
+        opened = [".install.lock", "active.json", *(f"{child.name}.lease" for child in sorted(self.path.iterdir())
+                                                    if _GENERATION.fullmatch(child.name))]
+        return next((self.path / name for name in opened
+                     if self.owned.fullmatch(name) and _is_link(self.path / name)), None)
+
 
 def _is_link(path: Path) -> bool:
     return path.is_symlink() or is_junction(path)
@@ -109,15 +117,17 @@ def _behind_link(path: Path, root: Path) -> Path | None:
 
 
 def _spelling(name: str, target: str) -> str:
-    """A package's entry names as a pattern, with the build suffix only where the package keeps it."""
+    """A package's entry names as a pattern. Chromium's hold a bare revision, not its version."""
     spell = get_package(name).store_entry if name in all_packages() else f"{name}-{{}}-{{}}".format
-    build = r"(\+[0-9a-z]+)?" if "+" in spell("0+1", target) else ""
-    return re.escape(spell("@", target)).replace("@", _VERSION + build)
+    version = _VERSION if "+" in spell("0+1", target) else r"\d+"
+    return re.escape(spell("@", target)).replace("@", version)
 
 
 def _store_entries() -> re.Pattern[str]:
-    entry = "|".join(sorted({_spelling(name, target) for name in (*all_packages(), *_RETIRED)
-                             for target in ALL_TARGETS}) + [r"chromium_headless_shell-\d+"])
+    names = [name for name in all_packages()
+             if not isinstance(get_package(name), StatePackage) and not getattr(get_package(name), "pin_only", False)]
+    entry = "|".join(sorted({_spelling(name, target) for name in (*names, *_RETIRED) for target in ALL_TARGETS})
+                     + [r"chromium_headless_shell-\d+", r"agent-browser-\d+(\.\d+)*"])
     return re.compile(rf"{_STORE_SCRATCH}|(\.previous-(stage-)?)?({entry})")
 
 
@@ -134,8 +144,7 @@ def _shared_folders(root: Path) -> Iterator[_Folder]:
             continue
         for environment in sorted(environments.iterdir()) if environments.is_dir() else ():
             with contextlib.suppress(InstallError, OSError):
-                if _is_link(environment) or (
-                        not _is_link(environment / "active.json") and _selection(environment)):
+                if _is_link(environment) or _is_link(environment / "active.json") or _selection(environment):
                     yield _Folder(environment, _SIDE_ENVIRONMENT)
 
 
@@ -170,14 +179,6 @@ def _judge(state: Path, root: Path, project_root: Path, *, checkout_removed: boo
         raise _OtherInstall(recorded)
 
 
-def _only_choices(state: Path) -> bool:
-    """Whether all that is left of a state is what an earlier uninstall kept of it."""
-    if _is_link(state) or not state.is_dir():
-        return False
-    names = {child.name for child in state.iterdir()}
-    return bool(names) and names <= _CHOICES
-
-
 def _states(root: Path, project_root: Path, *, checkout_removed: bool) -> tuple[list[Path], list[str], list[str]]:
     """The states that go, the installs that stay, and a note for each state that cannot be judged."""
     installs = root / "installs"
@@ -187,7 +188,7 @@ def _states(root: Path, project_root: Path, *, checkout_removed: bool) -> tuple[
     if link := _behind_link(installs, root):
         return [], [], [f"{installs}: {link} is a link"]
     for state in sorted(installs.iterdir()) if installs.is_dir() else ():
-        if not _STATE.fullmatch(state.name) or _only_choices(state):
+        if not _STATE.fullmatch(state.name):
             continue
         try:
             _judge(state, root, project_root, checkout_removed=checkout_removed)
@@ -206,28 +207,24 @@ def _why_shared(others: list[str], unclear: list[str]) -> str:
     return "an install that could not be checked may use it" if unclear else ""
 
 
-def plan_removal(project_root: Path) -> RuntimeRemoval:
-    """What uninstalling *project_root* takes from the data root PM uses here. Changes nothing."""
-    root = dependency_home_root().resolve()
+def plan_removal(project_root: Path, home: Path) -> RuntimeRemoval:
+    """What uninstalling *project_root* takes from the data root of *home*. Changes nothing."""
+    root = get_default_hermes_root(home=home).resolve()
     plan = RuntimeRemoval(root, Path(project_root).resolve())
     shared: list[Path] = []
     try:
         states, others, unclear = _states(root, plan.project_root, checkout_removed=False)
-        own = root / "installs" / install_key(plan.project_root)
-        keep = [*unclear, *(f"{own / name}: what you chose not to install" for name in sorted(_CHOICES)
-                            if own in states and (own / name).is_file())]
+        keep = [*unclear]
         store = store_root(plan.project_root)
         if store != root / "tools" and store.is_dir() and not store.is_relative_to(plan.project_root):
             keep.append(f"{store}: this tool folder is not the default one")
         for folder in _shared_folders(root):
             if not folder.path.is_dir():
                 continue
-            if link := _behind_link(folder.path, root):
-                keep.append(f"{folder.path}: {link} is a link")
-            elif reason := _why_shared(others, unclear):
+            if reason := _why_shared(others, unclear):
                 keep.append(f"{folder.path}: {reason}")
-            elif _is_link(folder.path / ".install.lock"):
-                keep.append(f"{folder.path}: its lock file is a link")
+            elif link := folder.link(root):
+                keep.append(f"{folder.path}: {link} is a link")
             else:
                 ours, rest = folder.entries()
                 shared += [folder.path] if ours else []
@@ -265,8 +262,7 @@ def _remove_state(state: Path, plan: RuntimeRemoval) -> str | None:
             raise _Stays("a running Hermes process still uses it")
         # First: a selection that outlived part of its environment would stop a later reinstall.
         (state / "facts.json").unlink(missing_ok=True)
-        choices = _CHOICES if state.name == install_key(plan.project_root) else frozenset()
-        emptied = _remove_contents(state, choices)
+        emptied = _remove_contents(state)
         if emptied:
             shutil.rmtree(long_root(state / "inputs"), ignore_errors=True)
         if os.name != "nt":
@@ -275,9 +271,7 @@ def _remove_state(state: Path, plan: RuntimeRemoval) -> str | None:
         _unlink_locks(state)
     with contextlib.suppress(OSError):
         state.rmdir()
-    if not state.exists() or _only_choices(state):
-        return None
-    return "a few files were still open; you can delete it once Hermes has exited"
+    return "a few files were still open; you can delete it once Hermes has exited" if state.exists() else None
 
 
 def _remove_entry(entry: Path) -> str | None:
@@ -288,13 +282,10 @@ def _remove_entry(entry: Path) -> str | None:
     """
     try:
         if _GENERATION.fullmatch(entry.name):
-            if _is_link(entry.with_name(f"{entry.name}.lease")):
-                return "its lease file is a link"
-            earlier = set(entry.parent.glob(f".trash-{entry.name}-*"))
             _reclaim(entry)  # leaves one a running process holds
             if entry.exists():
                 return "a running process still uses it"
-            left = next((path for path in entry.parent.glob(f".trash-{entry.name}-*") if path not in earlier), None)
+            left = next(entry.parent.glob(f".trash-{entry.name}-*"), None)
             return f"still in use; you can delete {left} once Hermes has exited" if left else None
         if not entry.is_dir():
             entry.unlink(missing_ok=True)
@@ -355,8 +346,8 @@ def _remove_shared(plan: RuntimeRemoval, cleared: set[Path], held: bool) -> tupl
         if not reason and (held or back or not locked):
             reason = "a running Hermes process may still use it"
         for folder in folders:
-            if reason or _behind_link(folder.path, plan.root):
-                kept.append(f"{folder.path}: {reason or 'it is behind a link now'}")
+            if reason or folder.link(plan.root):
+                kept.append(f"{folder.path}: {reason or 'it is or holds a link now'}")
                 continue
             stuck = _remove_folder(folder)
             kept += stuck
