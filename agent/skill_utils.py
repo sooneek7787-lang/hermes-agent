@@ -569,7 +569,8 @@ def resolve_skill_catalog(entries: list[dict[str, Any]]) -> list[dict[str, Any]]
     relative to the root) and :func:`pick_skill_candidate`. Adds ``relative_path``, ``path_name`` (that path
     when skill_view loads this very skill by it, else None) and ``status``:
     ``unique`` (``load_name`` = name), ``ambiguous`` (``load_name`` = the exact relative path, or None
-    when even that is shared) or ``shadowed`` (a higher tier owns the name: hidden, warned once)."""
+    when even that is shared) or ``shadowed`` (a higher tier owns the name: hidden, warned once;
+    ``shadowed_by`` = the winning tier's paths, empty for an identical same-root copy)."""
     out = [dict(e) for e in entries]
     owners: dict[str, list[int]] = {}
     for i, e in enumerate(out):
@@ -591,7 +592,9 @@ def resolve_skill_catalog(entries: list[dict[str, Any]]) -> list[dict[str, Any]]
         e["path_name"] = rel if winner[rel] == i else None
         higher = [j for j in owners[name] if out[j]["tier"] < e["tier"]]
         if higher or winner[name] not in (None, i):  # lower tier, or an identical same-root copy
-            e.update(status="shadowed", load_name=None)
+            top = min((out[j]["tier"] for j in higher), default=None)
+            e.update(status="shadowed", load_name=None,
+                     shadowed_by=[out[j]["path"] for j in higher if out[j]["tier"] == top])
             # A symlink view or byte-identical copy of the winner hides nothing worth a warning.
             key = (str(e["path"]), *sorted(str(out[j]["path"]) for j in higher))
             if higher and key not in _SHADOW_CHECKED:
