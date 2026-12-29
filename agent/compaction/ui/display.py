@@ -1141,6 +1141,7 @@ def summarize_manual_compression(
     return {
         "noop": noop,
         "aborted": aborted,
+        "commit_failed": commit_failed,
         "blocked_by_data_policy": blocked_by_data_policy,
         "refused_would_grow": refused_would_grow,
         "fallback_used": fallback_used,
@@ -1282,13 +1283,17 @@ def engine_snapshot(engine: Any, *, plan: RouteCompactionPlan | None = None) -> 
     if plan is None:
         plan = route_plan_for_agent(None, compressor=engine)
     used = display_prompt_tokens(engine)
+    # Sampled once, after the token read: a checkpoint landing between the two reads hides the figure
+    # it just made stale instead of building a snapshot that holds both.
+    awaiting = engine.awaiting_real_usage_after_compression is True
+    used = 0 if awaiting else used
     window = max(0, plan.context_window)
     count = _int(engine.compression_count) or 0
     return ContextSnapshot(
         prompt_tokens=used, context_window=window, threshold_tokens=plan.threshold_tokens,
         usage_ratio=used / window if window else 0.0, compression_count=count, strategy=plan.strategy,
         source=context_display_source(engine) if used else "provider_usage",
-        awaiting_real_usage=engine.awaiting_real_usage_after_compression is True,
+        awaiting_real_usage=awaiting,
         threshold_percent=plan.threshold_percent, last_savings_pct=last_savings_pct(engine) if count else None,
     )
 
