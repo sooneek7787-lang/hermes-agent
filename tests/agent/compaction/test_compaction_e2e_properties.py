@@ -815,6 +815,9 @@ class CompactionChatMachine(RuleBasedStateMachine):
     def open_chat(self, context_length: int, prepare_ahead: bool) -> None:
         self.chat = Conversation(context_length, prepare_ahead=prepare_ahead)
         self.chat.warm_to_prepare_band()
+        if prepare_ahead:
+            # Cross the threshold so the prepared pass splices before any rule can reset.
+            self.chat.play(_CLOSING_TURN)
 
     @rule(turn=_turns)
     def user_turn(self, turn: TurnSpec) -> None:
@@ -860,7 +863,7 @@ def test_compaction_chat_state_machine() -> None:
     """Run the machine, then prove each rule ran on real state and both compaction paths were exercised."""
     CompactionChatMachine.ledger = ledger = MachineLedger(rules={}, splices={})
     run_state_machine_as_test(CompactionChatMachine, settings=settings(
-        max_examples=8, stateful_step_count=6, deadline=None,
+        max_examples=8, stateful_step_count=15, deadline=None,
         suppress_health_check=[HealthCheck.too_slow, HealthCheck.data_too_large],
     ))
     assert set(ledger.rules) == {"user_turn", "provider_overflow", "slash_new", "summary_model"}, ledger
