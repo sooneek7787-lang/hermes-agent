@@ -1307,6 +1307,31 @@ def context_snapshot(agent: Any, *, compressor: Any = None) -> ContextSnapshot |
     return engine_snapshot(engine, plan=route_plan_for_agent(agent, compressor=engine))
 
 
+def manual_compress_outcome(summary: dict[str, Any], engine: Any = None, *, count_before: int | None = None,
+                            tokens: tuple[int, int] | None = None) -> CompactionOutcome:
+    """The outcome a manual ``/compress`` closes with, from its ``summarize_manual_compression`` *summary* and,
+    in process, the *engine*'s attempt record.
+
+    A rolled-back save is a failure on every path, before abort and no-op handling. A provider-side
+    (native) compaction leaves the local transcript as it was but advances the engine's count: it is
+    committed, without quoting the unchanged local estimate as savings. *tokens* (before, after) is
+    recorded on a committed local compaction only."""
+    from agent.compaction.facts import CompactionOutcome
+
+    if summary.get("commit_failed") is True:
+        return CompactionOutcome.of("failed_transient", reason="could not save history")
+    aborted, noop = summary.get("aborted") is True, summary.get("noop") is True
+    if engine is None:  # a compute host's reply: only its summary is known here
+        if aborted:
+            return CompactionOutcome.of("skipped", reason="aborted", aborted=True)
+        return CompactionOutcome.of("skipped" if noop else "committed",
+                                    before_tokens=None if noop or tokens is None else tokens[0],
+                                    after_tokens=None if noop or tokens is None else tokens[1])
+    count = engine_outcome(engine).compression_count
+    native = (not aborted and noop and count is not None and count_before is not None and count > count_before)
+    return engine_outcome(engine, committed=native or not (aborted or noop), tokens=None if native else tokens)
+
+
 def manual_compacting_status(message_count: int, *, timestamp: float) -> dict[str, str]:
     """The ``status.update`` a manual ``/compress`` sends while it runs: the lifecycle's ``compacting``
     edge, so viewers clear it on the same ``compacted`` edge automatic compaction closes with."""
