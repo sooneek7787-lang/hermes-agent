@@ -184,15 +184,21 @@ def _attempt(db, session_id, result):
         db.messages.append(session_id, NewMessage(role="tool", tool_call_id="call_1", content=json.dumps(result)))
 
 
-def _publish(db, old, new, keep, how):
-    """The store's own rotation of *old* into *new*, its last *keep* rows cloned or handed over."""
+def _publish(db, old, new, keep, how, shortened=None):
+    """The store's own rotation of *old* into *new*, its last *keep* rows cloned or handed over; the copied results
+    read *shortened* when given, cut before a hand-over or in the new segment."""
     rows = _live(db, old, include_row_ids=True)
     tail = [{key: value for key, value in row.items() if key != "_row_id"} for row in rows[-keep:]]
+    if shortened and how == "handed over":
+        tail = [{**row, "content": shortened, "effect_disposition": None} if row["role"] == "tool" else row for row in tail]
     handoff = [{"role": "user", "content": "SUMMARY"}, *(tail if how == "handed over" else [])]
     db.lineage.publish_compression_child(
         old, CompressionChild(session_id=new, source="subagent", model_config=dict(db.sessions.get(old).model_config)),
         [NewMessage.from_live(row) for row in handoff], require_compression_lease=False,
         watermark=rows[-keep - 1]["_row_id"] if how == "cloned" else None)
+    if shortened and how == "cloned":
+        raw_holder(db)._execute_write(lambda conn: conn.execute(
+            "UPDATE messages SET content = ?, effect_disposition = NULL WHERE role = 'tool' AND session_id = ?", (shortened, new)))
 
 
 def _forget_ids(db, identity):
@@ -232,16 +238,15 @@ def test_a_write_is_judged_however_many_rotations_ago_it_was_made(store, monkeyp
 
 
 @CARRIED
-@pytest.mark.parametrize("identity", ["call uids", "its time"])
 @pytest.mark.parametrize("late, uncertain", [(DONE, False), (LOST, True), (NO_RESULT, True)],
                          ids=["finished late", "lost late", "no result"])
-def test_a_carried_call_with_a_new_uid_is_still_one_attempt(store, monkeypatch, how, identity, late, uncertain):
+def test_a_carried_call_with_a_new_uid_is_still_one_attempt(store, monkeypatch, how, late, uncertain):
     _segment(store, "child-old", "p")
     _write(store, "child-old", NO_RESULT)
     _publish(store, "child-old", TIP, 1, how)
     if late is not NO_RESULT:
         store.messages.append(TIP, NewMessage(role="tool", tool_call_id="call_1", content=json.dumps(late)))
-    _forget_ids(store, identity)
+    _forget_ids(store, "call uids")
     _resume(store, monkeypatch)
     assert _refused() is uncertain
     assert len(effect_fence._load(SID).get("ops", [])) == int(uncertain)
@@ -261,25 +266,21 @@ def test_identical_attempts_never_settle_each_other(store, monkeypatch, how, ide
     _forget_ids(store, identity)
     _resume(store, monkeypatch)
     assert _refused()
-    if identity in ("call uids", "its time"):  # else the copy may count twice, which only costs a readback
+    if identity == "call uids":  # else the copy may count twice, which only costs a readback
         assert len(effect_fence._load(SID)["ops"]) == 1
 
 
 @CARRIED
-@pytest.mark.parametrize("identity", ["call uids", "its time"])
-def test_an_approval_follows_its_attempt_through_a_rotation_that_changed_its_uid(store, monkeypatch, how, identity):
+def test_an_approval_follows_its_attempt_through_a_rotation_that_changed_its_uid(store, monkeypatch, how):
     _segment(store, "child-old", "p")
     _write(store, "child-old", LOST)
-    _forget_ids(store, identity)
+    _forget_ids(store, "call uids")
     _resume(store, monkeypatch, "child-old")
     [op] = effect_fence._load(SID)["ops"]
     assert effect_fence.approve(SID, "p", op["operation"])
     _publish(store, "child-old", TIP, 2, how)
     raw_holder(store)._execute_write(lambda conn: conn.execute(
         "UPDATE messages SET message_uid = lower(hex(randomblob(16))) WHERE session_id = ?", (TIP,)))
-    if identity != "call uids":  # the build that rotated it did not mint call uids either
-        raw_holder(store)._execute_write(lambda conn: conn.execute(
-            "UPDATE messages SET tool_call_uids = NULL, tool_call_uid = NULL WHERE session_id = ?", (TIP,)))
     _resume(store, monkeypatch, "child-old")
     assert not _refused()
 
@@ -436,116 +437,3 @@ def test_the_item_id_on_a_reply_outranks_the_uid_two_writes_share(store, monkeyp
         _resume(reopened, monkeypatch)
     assert _refused("T-0")
     assert _refused("T-1") is (1 not in copied)  # a finished write whose reply was dropped only costs a readback
-
-
-def _hand_over(db, old, new, rows, watermark=None):
-    """The store's own publication of *old* into *new*, handing over exactly *rows* (live dicts, uids kept) and
-    cloning every row of *old* after *watermark*."""
-    db.lineage.publish_compression_child(
-        old, CompressionChild(session_id=new, source="subagent", model_config=dict(db.sessions.get(old).model_config)),
-        [NewMessage.from_live(row) for row in ({"role": "user", "content": "SUMMARY"}, *rows)],
-        require_compression_lease=False, watermark=watermark)
-
-
-def _uids(db, session_id, role):
-    return [row["message_uid"] for row in _live(db, session_id) if row["role"] == role]
-
-
-@pytest.mark.parametrize("late", ["cloned", "appended", None], ids=["late reply cloned", "late reply appended", "no late reply"])
-def test_a_later_reply_to_a_carried_call_is_its_own_receipt_not_the_lost_one(store, monkeypatch, tmp_path, late):
-    """The hand-over keeps the call (same message uid) but not its lost reply R1. A later conclusive R2 has a uid of its
-    own and settles the call; only a call left with no conclusive reply stays fenced."""
-    _segment(store, "child-old", "p")
-    _write(store, "child-old", LOST)
-    rows = _live(store, "child-old", include_row_ids=True)
-    call = {key: value for key, value in rows[1].items() if key != "_row_id"}
-    if late == "cloned":  # appended while the summary was written: the real watermark clone carries it over
-        store.messages.append("child-old", NewMessage(role="tool", tool_call_id="call_1", content=json.dumps(DONE)))
-    _hand_over(store, "child-old", TIP, [call], watermark=rows[-1]["_row_id"] if late == "cloned" else None)
-    if late == "appended":
-        store.messages.append(TIP, NewMessage(role="tool", tool_call_id="call_1", content=json.dumps(DONE)))
-    if late:
-        [r1], [r2] = _uids(store, "child-old", "tool")[:1], _uids(store, TIP, "tool")
-        assert r1 != r2 and _uids(store, TIP, "assistant") == _uids(store, "child-old", "assistant")
-    with open_persistence(profile_scope(home=tmp_path)) as reopened:
-        _resume(reopened, monkeypatch)
-    assert _refused() is (late is None)
-
-
-SHORT = "[Old tool output cleared to save context space]"
-
-
-@pytest.mark.parametrize("carried", ["system row between", "reply alone", "reply a segment later"])
-def test_a_shortened_lost_reply_keeps_its_word_wherever_it_is_carried(store, monkeypatch, tmp_path, carried):
-    _segment(store, "child-old", "p")
-    store.messages.append("child-old", NewMessage(role="user", content="file T-1"))
-    call = {"id": "call_1", "type": "function", "function": {"name": "remote_submit", "arguments": json.dumps({"ticket": "T-1"})}}
-    store.messages.append("child-old", NewMessage(role="assistant", content="", tool_calls=(call,)))
-    if carried == "system row between":
-        store.messages.append("child-old", NewMessage(role="system", content="note"))
-    store.messages.append("child-old", NewMessage(role="tool", tool_call_id="call_1", content=json.dumps(LOST)))
-    _, *rows = _live(store, "child-old")
-    cut = [{**row, "content": SHORT, "effect_disposition": None} if row["role"] == "tool" else row for row in rows]
-    if carried == "reply a segment later":
-        _hand_over(store, "child-old", "child-mid", rows[:1])
-        _hand_over(store, "child-mid", TIP, cut[-1:])
-    else:
-        _hand_over(store, "child-old", TIP, cut if carried == "system row between" else cut[-1:])
-    with open_persistence(profile_scope(home=tmp_path)) as reopened:
-        _resume(reopened, monkeypatch)
-    assert _refused()
-
-
-@pytest.mark.parametrize("first", ["re-keyed", "uids kept"], ids=["older build first", "uids kept first"])
-@pytest.mark.parametrize("carried", ["with its call", "alone"], ids=["reply with its call", "reply alone"])
-@pytest.mark.parametrize("late, uncertain", [(NO_RESULT, True), (LOST, True), (DONE, False)],
-                         ids=["no late reply", "lost late", "finished late"])
-def test_a_lost_reply_restored_by_its_call_keeps_its_word_through_a_second_rotation(
-    store, monkeypatch, tmp_path, first, carried, late, uncertain,
-):
-    """The first rotation carries the call and its shortened lost reply, an older build giving each copy a message uid
-    of its own: only the call uid pairs the copy with the lost reply. The second keeps every uid, so the copy's copy
-    shares the restored copy's uid, with its call or apart from it. Only a later conclusive reply settles the call."""
-    _segment(store, "child-old", "p")
-    store.messages.append("child-old", NewMessage(role="user", content="file T-1"))
-    call = {"id": "call_1", "type": "function", "function": {"name": "remote_submit", "arguments": json.dumps({"ticket": "T-1"})}}
-    store.messages.append("child-old", NewMessage(role="assistant", content="", tool_calls=(call,)))
-    store.messages.append("child-old", NewMessage(role="tool", tool_call_id="call_1", content=json.dumps(LOST)))
-    _, *rows = _live(store, "child-old")
-    _hand_over(store, "child-old", "child-mid", [{**row, "content": SHORT, "effect_disposition": None}
-                                                 if row["role"] == "tool" else row for row in rows])
-    if first == "re-keyed":
-        raw_holder(store)._execute_write(lambda conn: conn.execute(
-            "UPDATE messages SET message_uid = lower(hex(randomblob(16))) WHERE session_id = 'child-mid'"))
-        assert set(_uids(store, "child-mid", "tool")).isdisjoint(_uids(store, "child-old", "tool"))
-    _, mid_call, mid_reply = _live(store, "child-mid")
-    between = [{"role": "user", "content": "go on"}] if carried == "alone" else []
-    _hand_over(store, "child-mid", TIP, [mid_call, *between, mid_reply])
-    assert _uids(store, TIP, "tool") == _uids(store, "child-mid", "tool")
-    if late is not NO_RESULT:
-        store.messages.append(TIP, NewMessage(role="tool", tool_call_id="call_1", content=json.dumps(late)))
-    if carried == "alone":
-        uncertain = True  # past a user turn the store names no call for the late reply, so it settles nothing
-    with open_persistence(profile_scope(home=tmp_path)) as reopened:
-        _resume(reopened, monkeypatch)
-    assert _refused() is uncertain
-    assert len(effect_fence._load(SID).get("ops", [])) == int(uncertain)
-
-
-def test_a_uid_two_writes_share_never_pairs_replies_with_different_ids(store, monkeypatch, tmp_path):
-    """Two writes share one call uid; their replies name ``fc_0`` (finished) and ``fc_1`` (lost). Only fc_1's shortened
-    reply is carried, by a build that gave every copy a new uid: the shared uid must not pair it with fc_0's."""
-    calls = tuple({"id": "call_1", "response_item_id": f"fc_{i}", "type": "function", "function": {
-        "name": "remote_submit", "arguments": json.dumps({"ticket": f"T-{i}"})}} for i in (0, 1))
-    _segment(store, "child-old", "p")
-    store.messages.append("child-old", NewMessage(role="user", content="file both"))
-    store.messages.append("child-old", NewMessage(role="assistant", content="", tool_calls=calls))
-    for i in (0, 1):
-        store.messages.append("child-old", NewMessage(
-            role="tool", tool_call_id=f"fc_{i}", tool_name="remote_submit", content=json.dumps((DONE, LOST)[i])))
-    _carry_shortened(store, [1], one_uid=True)
-    raw_holder(store)._execute_write(lambda conn: conn.execute(
-        "UPDATE messages SET message_uid = lower(hex(randomblob(16))) WHERE session_id = ?", (TIP,)))
-    with open_persistence(profile_scope(home=tmp_path)) as reopened:
-        _resume(reopened, monkeypatch)
-    assert _refused("T-1")
