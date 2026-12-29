@@ -362,9 +362,23 @@ WELCOME = "https://welcome-api.nousresearch.com/v1"
 LOCAL = "http://127.0.0.1:9/v1"
 MESSAGES = "http://127.0.0.1:9/anthropic"
 RELAYS = {"foo": {"name": "Foo Relay", "base_url": LOCAL, "api_key": "k1"}, "bar": {"base_url": LOCAL, "api_key": "k2"}}
+MOVED = "http://127.0.0.1:9/moved/v1"
+KEYLESS_OPENCODE = {"opencode-zen-bridge": {"base_url": LOCAL}}
 GLM_ENTRY = {"glm": {"base_url": LOCAL, "api_key": "k1"}}
+NOVA = "amazon.nova-pro-v1:0"
+WEST = {"bedrock": {"region": "us-west-2"}}
+
+
+def _logins(*urls, suppressed=(), **first):
+    """An auth.json with stored Z.AI logins at *urls*, the first one changed by *first*."""
+    rows = [{"id": f"row-{i}", "label": f"row-{i}", "auth_type": "api_key", "source": "manual", "priority": i,
+             "access_token": f"stored-key-{i}", "base_url": url} for i, url in enumerate(urls)]
+    return {"version": 1, "credential_pool": {"zai": [{**rows[0], **first}, *rows[1:]]},
+            "suppressed_sources": {"zai": list(suppressed)}}
+
+
 # parent route, delegation section, what the child starts on, asks that name it, asks that name something else, and
-# any other config sections
+# any other config sections, then the auth.json
 NAMED_ROUTES = {
     "respelled-model": (
         {}, {"base_url": "https://api.anthropic.com", "api_key": "k", "model": "anthropic/claude-sonnet-4.5"},
@@ -438,6 +452,97 @@ NAMED_ROUTES = {
     "messages-endpoint-keeping-dots": (
         {}, {"base_url": "https://dashscope.aliyuncs.com/anthropic", "api_key": "k", "model": "anthropic/claude-sonnet-4.5"},
         ("anthropic/claude-sonnet-4.5", "custom"), [{"model": "claude-sonnet-4.5"}], [{"model": "claude-sonnet-4-5"}]),
+    # Startup sends the two names to different endpoints, on different wires, or refuses one.
+    "openrouter-alias": ({}, {}, ("openai/parent", "openrouter"), [{"provider": "or"}, {"provider": "OpenRouter"}], []),
+    "openrouter-mirror": (
+        {"base_url": LOCAL}, {}, ("openai/parent", "openrouter"), [{"provider": "openrouter"}], [{"provider": "or"}],
+        {"model": {"provider": "openrouter", "base_url": LOCAL}}),
+    "entry-behind-a-startup-shortcut": (
+        {}, {"provider": "custom:azure-foundry", "model": "m"}, ("m", "custom:azure-foundry"),
+        [{"provider": "custom:azure-foundry"}], [{"provider": "azure-foundry"}],
+        {"providers": {"azure-foundry": {"base_url": LOCAL, "api_key": "k1"}}}),
+    "opencode-entry-on-another-wire": (
+        {}, {"provider": "custom:opencode-zen-bridge", "model": "gpt-5.4"},
+        ("gpt-5.4", "custom:opencode-zen-bridge"), [{"provider": "custom:opencode-zen-bridge"}],
+        [{"provider": "opencode-zen-bridge"}], {"providers": KEYLESS_OPENCODE}),
+    "opencode-entry-on-the-same-wire": (
+        {}, {"provider": "custom:opencode-zen-bridge", "model": "glm-5"}, ("glm-5", "custom:opencode-zen-bridge"),
+        [{"provider": "opencode-zen-bridge"}], [], {"providers": KEYLESS_OPENCODE}),
+    "opencode-entry-with-a-stripped-url": (
+        {"provider": "custom", "requested_provider": "opencode-zen-bridge", "base_url": "http://127.0.0.1:9",
+         "api_mode": "anthropic_messages", "model": "claude-sonnet-4-5"}, {}, ("claude-sonnet-4-5", "custom"),
+        [{"provider": "opencode-zen-bridge"}], [{"provider": "custom:opencode-zen-bridge"}],
+        {"providers": {"opencode-zen-bridge": {"base_url": LOCAL, "name": "Opencode-Zen-Bridge"}}}),
+    "disabled-alias": (
+        {}, {"provider": "zai", "model": "glm-5"}, ("glm-5", "zai"), [{"provider": "z.ai"}], [{"provider": "glm"}],
+        {"providers": {"glm": {"enabled": False}}}),
+    "azure-alias-without-entra-sign-in": (
+        {"provider": "azure-foundry", "base_url": "https://res.azure.com/openai/v1", "model": "m"}, {},
+        ("m", "azure-foundry"), [{"provider": "azure-foundry"}], [{"provider": "azure"}],
+        {"model": {"provider": "azure-foundry", "base_url": "https://res.azure.com/openai/v1", "auth_mode": "entra_id"}}),
+    # The child stays on its parent's endpoint; the config has moved on, so the name now means another one.
+    "edited-entry": (
+        {"provider": "custom", "requested_provider": "custom:foo", "base_url": MOVED, "model": "m"}, {},
+        ("m", "custom"), [{"provider": "custom:foo"}], [{"provider": "foo"}, {"provider": "Foo Relay"}],
+        {"providers": RELAYS}),
+    "shadowed-entry": (
+        {"provider": "custom", "requested_provider": "custom:p1", "base_url": MOVED, "model": "m"}, {},
+        ("m", "custom"), [{"provider": "custom:p1"}], [{"provider": "p1"}],
+        {"providers": {"p1": {"base_url": LOCAL, "api_key": "k1"}},
+         "custom_providers": [{"name": "p1", "base_url": MOVED, "api_key": "k2"}]}),
+    "name-claimed-by-two-accounts": (
+        {"provider": "custom", "requested_provider": "custom:p1", "base_url": LOCAL, "model": "m"}, {},
+        ("m", "custom"), [{"provider": "custom:p1"}], [{"provider": "p1"}],
+        {"providers": {"px": {"name": "p1", "base_url": LOCAL, "api_key": "k1"}},
+         "custom_providers": [{"name": "p1", "base_url": LOCAL, "api_key": "k2"}]}),
+    "removed-entry-named-like-a-builtin": (
+        {"provider": "custom", "requested_provider": "zai", "base_url": MOVED, "model": "glm-5"}, {},
+        ("glm-5", "custom"), [{"provider": "zai"}], [{"provider": "glm"}, {"provider": "z.ai"}]),
+    "removed-entry-of-a-nested-child": (
+        {"provider": "zai", "base_url": MOVED, "model": "glm-5"}, {}, ("glm-5", "zai"), [{"provider": "zai"}],
+        [{"provider": "glm"}, {"provider": "z.ai"}]),
+    # Startup's endpoint is Bedrock's for the configured region and model, or the stored login's.
+    "regional-bedrock": (
+        {}, {"provider": "bedrock", "model": NOVA}, (NOVA, "bedrock"),
+        [{"provider": "aws"}, {"provider": "Amazon-Bedrock"}], [{"provider": "custom:aws"}, {"provider": "zai"}], WEST),
+    "regional-bedrock-beside-an-entry-named-aws": (
+        {}, {"provider": "bedrock", "model": NOVA}, (NOVA, "bedrock"), [{"provider": "amazon"}],
+        [{"provider": "aws"}, {"provider": "custom:aws"}],
+        {**WEST, "providers": {"aws": {"base_url": LOCAL, "api_key": "k1"}}}),
+    "bedrock-region-changed": (
+        {"provider": "bedrock", "base_url": "https://bedrock-runtime.us-east-1.amazonaws.com",
+         "api_mode": "bedrock_converse", "model": NOVA}, {}, (NOVA, "bedrock"), [{"provider": "bedrock"}],
+        [{"provider": "aws"}], WEST),
+    "stored-login-with-its-own-url": (
+        {}, {"provider": "zai", "model": "glm-5"}, ("glm-5", "zai"), [{"provider": "glm"}, {"provider": "Z.AI"}],
+        [{"provider": "kimi"}, {"provider": "custom:zai"}], {}, _logins(MOVED, LOCAL)),
+    "stored-login-beside-an-entry-named-glm": (
+        {}, {"provider": "zai", "model": "glm-5"}, ("glm-5", "zai"), [{"provider": "z.ai"}],
+        [{"provider": "glm"}, {"provider": "custom:glm"}], {"providers": GLM_ENTRY}, _logins(MOVED)),
+    "stored-login-startup-skips": (
+        {}, {"provider": "zai", "model": "glm-5"}, ("glm-5", "zai"), [{"provider": "glm"}], [], {},
+        _logins(LOCAL, MOVED, last_status="dead", last_status_at=4e9)),
+    "stored-login-elsewhere": (
+        {"provider": "zai", "base_url": LOCAL, "model": "glm-5"}, {}, ("glm-5", "zai"), [{"provider": "zai"}],
+        [{"provider": "glm"}, {"provider": "z.ai"}], {}, _logins(MOVED, LOCAL)),
+    "either-of-two-rotating-logins": (
+        {}, {"provider": "zai", "model": "glm-5"}, ("glm-5", "zai"), [{"provider": "glm"}], [{"provider": "kimi"}],
+        {"credential_pool_strategies": {"zai": "round_robin"}}, _logins(MOVED, WELCOME)),
+    # A login with a placeholder key is picked, then left for the environment's key and URL, not for the next login.
+    "placeholder-login": (
+        {"provider": "zai", "base_url": MOVED, "model": "glm-5"}, {}, ("glm-5", "zai"), [{"provider": "zai"}],
+        [{"provider": "glm"}, {"provider": "z.ai"}], {}, _logins(MOVED, MOVED, access_token="your-api-key")),
+    "placeholder-login-in-rotation": (
+        {}, {"provider": "zai", "model": "glm-5"}, ("glm-5", "zai"), [{"provider": "glm"}, {"provider": "z.ai"}],
+        [{"provider": "kimi"}], {"credential_pool_strategies": {"zai": "round_robin"}},
+        _logins(MOVED, WELCOME, access_token="your-api-key", suppressed=["env:GLM_API_KEY"])),
+    "removed-environment-login": (
+        {}, {"provider": "zai", "model": "glm-5"}, ("glm-5", "zai"), [{"provider": "glm"}, {"provider": "z.ai"}],
+        [{"provider": "kimi"}], {},
+        _logins(LOCAL, MOVED, source="env:GLM_API_KEY", access_token="", suppressed=["env:GLM_API_KEY"])),
+    "bedrock-section-that-is-no-mapping": (
+        {}, {"provider": "zai", "model": "glm-5"}, ("glm-5", "zai"), [{"provider": "glm"}],
+        [{"provider": "aws"}, {"provider": "amazon-bedrock"}], {"bedrock": "us-west-2"}),
 }
 
 
@@ -461,10 +566,13 @@ def test_a_named_route_is_judged_by_what_the_child_starts_on(tmp_path, monkeypat
         "task_index": task_index, "status": "completed", "summary": "ok", "api_calls": 1, "duration_seconds": 0})
     monkeypatch.setattr("hermes_cli.nous_auth_keepalive.start_nous_auth_keepalive", lambda: None)
     monkeypatch.setattr("agent.agent_init.fetch_model_metadata", lambda *a, **k: {})
-    _, manager = _home(tmp_path, monkeypatch, {"max_spawn_depth": 2, **delegation}, plugins=(), **(sections[0] if sections else {}))
+    home, manager = _home(tmp_path, monkeypatch, {"max_spawn_depth": 2, **delegation}, plugins=(), **(sections[0] if sections else {}))
+    if len(sections) > 1:
+        (home / "auth.json").write_text(json.dumps(sections[1]))
     monkeypatch.delenv("MINIMAX_API_KEY", raising=False)
     monkeypatch.setenv("GLM_API_KEY", "glm-key")
     monkeypatch.setenv("GLM_BASE_URL", LOCAL)
+    monkeypatch.setenv("OPENROUTER_API_KEY", "sk-or-test-key")
     try:
         parent = AIAgent(**{"provider": "openrouter", "base_url": "https://openrouter.ai/api/v1", "api_key": "parent-key",
                             "model": "openai/parent", **parent_route}, session_id="root", quiet_mode=True,
@@ -488,6 +596,50 @@ def test_a_named_route_is_judged_by_what_the_child_starts_on(tmp_path, monkeypat
             assert [(c.model, c.provider) for c in built] == [runs_on] * 2, (ask, out)
         if case == "pinned-model":  # no setting of the user's picks the model there
             assert "delegation.model" not in send([plain], model="openai/gpt-5")["error"]
+    finally:
+        manager.unload()
+
+
+def test_an_unreadable_login_store_leaves_the_provider_names_usable(tmp_path, monkeypatch):
+    """Startup goes on to the environment key there, and every delegate call asks this question."""
+    from hermes_cli.runtime_provider_custom import startup_provider_identity
+
+    home, manager = _home(tmp_path, monkeypatch, {}, plugins=())
+    (home / "auth.json").mkdir()
+    monkeypatch.setenv("GLM_BASE_URL", LOCAL)
+    try:
+        assert startup_provider_identity("glm", LOCAL, "glm-5") == ("builtin", "zai")
+        assert startup_provider_identity("glm", MOVED, "glm-5") is None
+    finally:
+        manager.unload()
+
+
+@pytest.mark.parametrize("name, provider, variables, runs_at, not_at", [
+    ("glm", "zai", {"GLM_API_KEY": "replaced-glm-key", "GLM_BASE_URL": LOCAL}, LOCAL, MOVED),
+    ("moonshot", "kimi-coding", {"KIMI_API_KEY": "sk-kimi-replaced-key"}, "https://api.kimi.com/coding/v1",
+     "https://api.moonshot.ai/v1"),
+])
+def test_a_replaced_environment_key_revives_its_login_as_the_next_start_does(
+        tmp_path, monkeypatch, name, provider, variables, runs_at, not_at):
+    """A new key clears the old one's dead mark and may move the endpoint; asking must not save either."""
+    from hermes_cli.runtime_provider import resolve_runtime_provider
+    from hermes_cli.runtime_provider_custom import startup_provider_identity
+
+    home, manager = _home(tmp_path, monkeypatch, {}, plugins=())
+    for variable, value in variables.items():
+        monkeypatch.setenv(variable, value)
+    login = {"id": "row-0", "label": "row-0", "auth_type": "api_key", "source": f"env:{next(iter(variables))}", "priority": 0,
+             "base_url": MOVED, "secret_fingerprint": "sha256:0000000000000000", "last_status": "dead", "last_status_at": 4e9}
+    spare = {"id": "row-1", "label": "row-1", "auth_type": "api_key", "source": "manual", "priority": 1,
+             "access_token": "stored-key-1", "base_url": MOVED}
+    store = home / "auth.json"
+    store.write_text(json.dumps({"version": 1, "credential_pool": {provider: [login, spare]}}))
+    before = store.read_bytes()
+    try:
+        assert startup_provider_identity(name, runs_at, "m") == ("builtin", provider)
+        assert startup_provider_identity(name, not_at, "m") is None
+        assert store.read_bytes() == before
+        assert resolve_runtime_provider(requested=name, target_model="m")["base_url"].removesuffix("/v1") == runs_at.removesuffix("/v1")
     finally:
         manager.unload()
 
