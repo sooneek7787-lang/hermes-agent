@@ -24,8 +24,9 @@ from urllib.parse import urlparse
 import httpx
 
 from agent.errors import EmptyStreamError
+from session_rules.tool_call_entries import is_no_arguments
 from agent.tool_history_as_text import tool_history_for_request
-from session_rules.replay_blocks import without_closed_summary_reasoning
+from session_rules.replay_blocks import compaction_handoff_id, without_closed_summary_reasoning
 
 logger = logging.getLogger(__name__)
 
@@ -193,19 +194,19 @@ def _cached_client(cache: dict[tuple[str, Optional[float]], Any], service: str, 
 
 
 def _get_bedrock_runtime_client(region: str, model: Optional[str] = None, stream_stale: Optional[float] = None, *,
-                                read_timeout: Optional[float] = None):
+                                read_timeout: Optional[float] = None, read_timeout_floor: Optional[float] = None):
     """The ``bedrock-runtime`` client for *region* whose read timeout is *model*'s configured
     request timeout (``providers.bedrock.models.<model>.timeout_seconds`` over
     ``providers.bedrock.request_timeout_seconds``). Resolved per call, so a model switch or a
     fallback to another Bedrock model gets that model's budget, not the one the session started with.
     A stream passes its stale deadline as *stream_stale*: a profile's default never ends it sooner.
-    A task with its own idle budget (compression) passes it as *read_timeout*: exact, unless it is a
-    ``FloorTimeout`` (only a floor chose it), which a longer model/provider timeout still beats. It is
-    part of the cache key, so the shared chat client is never mutated and nothing enters the body."""
-    from hermes_cli.timeouts import FloorTimeout, get_provider_request_timeout, get_stream_read_timeout
+    A task with its own idle budget (compression) passes it as *read_timeout* (exact) or, when only an
+    implicit floor set it, as *read_timeout_floor* (a longer model/provider timeout still wins). Either
+    is part of the cache key, so the shared chat client is never mutated and nothing enters the body."""
+    from hermes_cli.timeouts import get_provider_request_timeout, get_stream_read_timeout
     read = get_provider_request_timeout("bedrock", model)
-    if isinstance(read_timeout, FloorTimeout):
-        read_timeout = max(read_timeout, read or 0.0)
+    if read_timeout is None and read_timeout_floor is not None:
+        read_timeout = max(read_timeout_floor, read or 0.0)
     if read_timeout is not None:
         return _cached_client(_bedrock_runtime_client_cache, "bedrock-runtime", region, read_timeout=read_timeout)
     if read is not None and stream_stale is not None and math.isfinite(stream_stale):
@@ -426,8 +427,7 @@ def _stale_error_types() -> tuple:
     types: list = []
     for module, names in (
         ("botocore.exceptions", ("ConnectionError", "HTTPClientError")),
-        # ReadTimeoutError / SSLError: a ConverseStream read mid-summary meets them raw, not botocore-wrapped.
-        ("urllib3.exceptions", ("ProtocolError", "NewConnectionError", "ConnectionError", "ReadTimeoutError", "SSLError")),
+        ("urllib3.exceptions", ("ProtocolError", "NewConnectionError", "ConnectionError")),
     ):
         # AttributeError too: ``from mod import Name`` raised ImportError for a missing name.
         with suppress(ImportError, AttributeError):  # pragma: no cover — both present with boto3
@@ -936,10 +936,9 @@ def _replay_ordered_blocks(ordered_blocks: list) -> list[dict]:
 def _parse_tool_args(args) -> Any:
     """JSON-decode a tool-call argument string; {} on failure; non-str passes through."""
     try:
-        parsed = json.loads(args) if isinstance(args, str) else args
+        return json.loads(args) if isinstance(args, str) else args
     except (json.JSONDecodeError, TypeError):
         return {}
-    return {} if parsed is None else parsed  # JSON null = no arguments (#159689)
 
 
 def _redacted_reasoning_block(encoded) -> Optional[dict]:
@@ -1031,7 +1030,9 @@ def _assistant_blocks(msg: dict, content, claude: bool = True, own: bool = False
 #   issuer   — OpenAI's reasoning GPTs (gpt-6 family) reject readable reasoningText in assistant history ("This
 #              model doesn't support the reasoningContent.reasoningText.text field") and stall on another GPT's
 #              sealed blobs: only turns the answering model stamped keep reasoning, verbatim so the replayed
-#              prefix stays stable; every other turn replays none, in the in-flight loop too.
+#              prefix stays stable; every other turn replays none, in the in-flight loop too. A compaction handoff
+#              rewrites the prefix its earlier turns reasoned over, so only turns stamped with the current handoff
+#              (``converse_handoff_id``) keep their reasoning, wherever they sit, the in-flight loop included.
 #   unsigned — every other model: prior turns carry readable reasoningText only, since their signatures and
 #              redacted blobs may be another model's (a /model switch from Claude) and non-Claude models
 #              reject them ("This model doesn't support the reasoningContent.reasoningText.signature field");
@@ -1049,9 +1050,20 @@ _CONVERSE_REPLAY_ISSUER_PATTERNS = ("openai.gpt-6",)  # not gpt-oss: it takes re
 CONVERSE_ISSUER_TYPE = "bedrock.native_assistant"
 
 
+def _stamp(msg: dict) -> dict:
+    return next((d for d in msg.get("reasoning_details") or []
+                 if isinstance(d, dict) and d.get("type") == CONVERSE_ISSUER_TYPE and isinstance(d.get("model"), str)), {})
+
+
 def _issuer(msg: dict) -> Optional[str]:
-    return next((d["model"] for d in msg.get("reasoning_details") or []
-                 if isinstance(d, dict) and d.get("type") == CONVERSE_ISSUER_TYPE and isinstance(d.get("model"), str)), None)
+    return _stamp(msg).get("model")
+
+
+def converse_handoff_id(model: Optional[str], messages: list[dict]) -> Optional[str]:
+    """The compaction handoff a reasoning GPT (``issuer`` policy) answering *messages* reasons over, or None.
+    The transport records it in the issuer stamp of each turn it mints; replay keeps a turn's sealed reasoning
+    only under that same handoff. Other policies never need it, so they skip the scan."""
+    return compaction_handoff_id(messages) if _converse_replay_policy(model) == "issuer" else None
 
 
 def _converse_replay_policy(model: Optional[str]) -> str:
@@ -1137,6 +1149,11 @@ def convert_messages_to_converse(
     policy = _converse_replay_policy(model)
     if policy == "signed":  # a closed summary carrier's thinking reads as reasoning extraction to Claude (#152513)
         messages = without_closed_summary_reasoning(messages)
+    # A compaction handoff rewrites the prefix the issuing GPT reasoned over, and it rejects its own sealed blocks
+    # minted before the handoff (ValidationException), in the open tool loop too. Turns minted after it carry the
+    # handoff in their stamp and replay verbatim until the next compaction; the stamp survives a reload, and no
+    # row position (steers and other mid-turn user rows) decides it.
+    handoff = converse_handoff_id(model, messages)
     # Tool results are role "tool" here, so the last role "user" message opens the in-flight tool loop.
     loop_start = next((i for i in range(len(messages) - 1, -1, -1) if messages[i].get("role") == "user"), -1)
     system_blocks: list[dict] = []
@@ -1160,7 +1177,8 @@ def convert_messages_to_converse(
         elif role == "assistant":
             issuer = _issuer(msg) if model is not None else None
             own = issuer is not None and issuer == model
-            keep = _reasoning_filter(policy, issuer, own, in_loop=idx >= loop_start)
+            keep = (_without_reasoning if handoff is not None and _stamp(msg).get("handoff") != handoff
+                    else _reasoning_filter(policy, issuer, own, in_loop=idx >= loop_start))
             blocks = _filter_reasoning(_assistant_blocks(msg, content, claude=policy == "signed", own=own), keep)
             append_turn("assistant", blocks or [dict(_PLACEHOLDER_BLOCK)])
         elif role == "user":
@@ -1280,7 +1298,8 @@ def normalize_converse_response(response: dict) -> SimpleNamespace:
                 ordered_blocks.append({"reasoningContent": ordered_reasoning})
         elif "toolUse" in block:
             tu = block["toolUse"]
-            input_dict = _parse_tool_args(tu.get("input"))
+            # JSON null = no arguments (#159689); any other value passes through for the executor to judge.
+            input_dict = {} if is_no_arguments(tu.get("input")) else tu.get("input")
             ordered_blocks.append(_tool_use_block(tu.get("toolUseId", ""), tu.get("name", ""), input_dict))
             parts.tool_calls.append(_tool_call_ns(tu.get("toolUseId", ""), tu.get("name", ""), input_dict))
     return parts.build(
@@ -1369,7 +1388,8 @@ def stream_converse_with_callbacks(
             idx = block_index(event["contentBlockStop"])
             current_block_index = None  # a following index-less delta opens a fresh slot, not this one
             if current_tool is not None:
-                input_dict = _parse_tool_args(current_tool["input_json"])  # "" → {} via the JSON-error path
+                raw_input = current_tool["input_json"]
+                input_dict = {} if is_no_arguments(raw_input) else _parse_tool_args(raw_input)  # "" / null → {}
                 parts.tool_calls.append(_tool_call_ns(current_tool["toolUseId"], current_tool["name"], input_dict))
                 if "toolUse" in stream_blocks.get(idx, {}):
                     stream_blocks[idx]["toolUse"]["input"] = input_dict
@@ -1503,16 +1523,18 @@ def call_converse(
     region: str, model: str, messages: list[dict], tools: Optional[list[dict]] = None,
     max_tokens: Optional[int] = 4096, temperature: Optional[float] = None, top_p: Optional[float] = None,
     stop_sequences: Optional[list[str]] = None, guardrail_config: Optional[dict] = None,
-    *, read_timeout: Optional[float] = None, on_progress: Optional[Callable[[bool], None]] = None,
+    *, read_timeout: Optional[float] = None, read_timeout_floor: Optional[float] = None,
+    on_progress: Optional[Callable[[bool], None]] = None,
 ) -> SimpleNamespace:
     """Auxiliary Converse call → OpenAI-compatible response. With *on_progress* it aggregates
     ``ConverseStream`` and reports each frame (``True`` for a nonempty delta); a dispatch-time refusal of
     the stream itself (IAM denial, a model that cannot stream) falls back to ``Converse`` on the same
     client, after one more ``on_progress(False)`` so a host that stopped waiting starts no new request.
-    *read_timeout* selects the client's idle budget (see ``_get_bedrock_runtime_client``). Retries once
-    without a rejected cachePoint placement; evicts the cached client on stale-connection errors."""
+    *read_timeout* / *read_timeout_floor* select the client's idle budget (see
+    ``_get_bedrock_runtime_client``). Retries once without a rejected cachePoint placement; evicts the
+    cached client on stale-connection errors."""
     from agent.prompt_caching import is_one_shot_request
-    client = _get_bedrock_runtime_client(region, model, read_timeout=read_timeout)
+    client = _get_bedrock_runtime_client(region, model, read_timeout=read_timeout, read_timeout_floor=read_timeout_floor)
     # Auxiliary-only entry point: a one-shot's cachePoint is a write no later call reads.
     # Converse rejects toolUse/toolResult without toolConfig: a tools-free aux request sends that history as text.
     messages = tool_history_for_request(messages, bool(tools) and _model_supports_tool_use(model))
@@ -1557,22 +1579,14 @@ def _aux_delta_has_content(event: dict) -> bool:
 
 def _consume_aux_stream(stream: Any, on_progress: Callable[[bool], None]) -> SimpleNamespace:
     """Report each frame before normalizing it: the parser's ``on_event`` swallows hook errors, so a
-    deadline or cancellation raised here would never stop the stream. The stream is closed on every exit.
-    A stream cut before ``messageStop`` or a corrupt frame (botocore ``ParserError``, e.g. ``ChecksumMismatch``)
-    is an interrupted transfer, as the same failure under blocking ``Converse`` would be: it surfaces as a
-    ``ConnectionError`` the recovery ladder retries or sends to a fallback, and the partial summary is dropped."""
-    from botocore.eventstream import ParserError
-
+    deadline or cancellation raised here would never stop the stream. The stream is closed on every exit."""
     def events():
         for event in stream:
             on_progress(_aux_delta_has_content(event))
             yield event
 
     with closing(stream):
-        try:
-            return normalize_converse_stream_events({"stream": events()})
-        except (EmptyStreamError, ParserError) as exc:
-            raise ConnectionError(f"Bedrock summary stream interrupted: {exc}") from exc
+        return normalize_converse_stream_events({"stream": events()})
 
 
 # --- Model discovery ---
