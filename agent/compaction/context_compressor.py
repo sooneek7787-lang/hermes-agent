@@ -477,16 +477,6 @@ class ContextCompressor(
         self._save_prepared_summary()
         self._reset_session_compaction_state()
 
-        # Session observation index (claude-mem pattern, wave23 APPLY-B): record this
-        # session's mechanically distilled observations so the NEXT session can start with
-        # a compact index of them. Fail-soft — the boundary never goes down for memory.
-        try:
-            from agent.observation_index import record_observations_for_session
-
-            record_observations_for_session(session_id, messages)
-        except Exception:
-            pass
-
     def _reset_real_usage_pairing(self) -> None:
         """Forget the real-usage state read by real_usage_pending()."""
         self.last_real_prompt_tokens = self.last_compression_rough_tokens = 0
@@ -572,6 +562,37 @@ class ContextCompressor(
         self._load_proactive_prune_rearm_tokens()
         self._restore_compression_count(carry=same_session)
 
+    def _restore_compression_count(self, *, carry: bool) -> None:
+        """Restore the committed-compaction count from the bound row (#146153).
+
+        Binding another session takes that row's count: a resumed or rebuilt compressor continues it instead of
+        counting from 0. With ``carry`` (the same session again, or a commit this compressor just made) the
+        count never drops: the higher of memory and row wins and a higher memory count is written back. No row
+        (unbound, or no store) leaves memory as it was."""
+        found, stored = self._durable_read("get_compression_count", "compression count", int, 0)
+        if not found:
+            return
+        stored = stored or 0
+        if not carry or stored > self.compression_count:
+            self.compression_count = stored
+        elif self.compression_count > stored:
+            self._durable_write("set_compression_count", "compression count", self.compression_count)
+
+    def sync_durable_compression_count(self) -> None:
+        """Merge memory and the bound row's committed-compaction count (a rotation's carry); never lowers either."""
+        self._restore_compression_count(carry=True)
+
+    def record_committed_compaction_count(self) -> None:
+        """Count one committed compaction on the bound row (#146153): the row's count plus one becomes the count.
+
+        The row, not memory, is the base: ``compress()`` counts every attempt it summarizes, including one the
+        caller then refused or rolled back, and only committed compactions belong on the row. When the row cannot
+        be read or written (unbound, or a store that does not take the write) memory keeps ``compress()``'s count."""
+        found, stored = self._durable_read("get_compression_count", "compression count", int, 0)
+        count = (stored or 0) + 1
+        if found and self._durable_write("set_compression_count", "compression count", count):
+            self.compression_count = count
+
     def on_session_start(self, session_id: str, **kwargs) -> None:
         """Bind session-scoped compression state for a new or resumed session."""
         super().on_session_start(session_id, **kwargs)
@@ -619,7 +640,10 @@ class ContextCompressor(
             if self._consecutive_overload_aborts != previous_overload_aborts:
                 self._consecutive_overload_aborts = previous_overload_aborts
                 self._persist_consecutive_overload_aborts()
-            self.carry_compression_count(previous_compression_count)
+            # The rotated child continues the parent's compaction count (#146153).
+            if previous_compression_count > self.compression_count:
+                self.compression_count = previous_compression_count
+                self.sync_durable_compression_count()
 
     def _load_proactive_prune_rearm_tokens(self) -> None:
         """Restore the cache-boundary runway and the cold-prune credit for a resumed durable session."""
@@ -871,15 +895,15 @@ class ContextCompressor(
             logger.debug("compression cancellation check failed", exc_info=True)
             return False
 
-    def _derive_trigger(self, model: str, context_length: int, provider: str, reserve: int | None) -> tuple[float, float, int]:
-        """``(base_percent, effective_percent, threshold_tokens)`` for a model/window/output *reserve*, from the raw
-        config value so a switch away from an overridden model falls back correctly. Pure: the one place the
+    def _derive_trigger(self, model: str, context_length: int, provider: str) -> tuple[float, float, int]:
+        """``(base_percent, effective_percent, threshold_tokens)`` for a model/window, from the raw config
+        value so a switch away from an overridden model falls back correctly. Pure: the one place the
         trigger math lives, shared by ``update_model`` and the switch guard's preview so the number the
         guard quotes is the number the compressor installs (#83450). Excludes the auxiliary-summariser
         ceiling, which the feasibility probe re-derives per runtime."""
         base_percent = resolve_model_threshold(model, self.model_thresholds, self._config_threshold_percent, provider)
         effective_percent = self._effective_threshold_percent(context_length, base_percent)
-        threshold = self._compute_threshold_tokens(context_length, effective_percent, reserve)
+        threshold = self._compute_threshold_tokens(context_length, effective_percent, self.max_tokens)
         cap = self._effective_threshold_cap(context_length)
         if cap is not None:
             threshold = min(threshold, cap)
@@ -890,51 +914,9 @@ class ContextCompressor(
         cap = self.threshold_tokens_cap
         return min(cap, context_length) if cap is not None and cap > 0 else None
 
-    def preview_threshold_tokens(self, model: str, context_length: int, provider: str, output_reservation: Any) -> int:
-        """The trigger ``update_model`` would install on a route reserving *output_reservation* (None = no cap)."""
-        return self._derive_trigger(model, context_length, provider, self._coerce_max_tokens(output_reservation))[2]
-
-    def apply_config(
-        self, *, threshold_percent: float = 0.50, model_thresholds: dict[str, float] | None = None,
-        threshold_tokens_cap: Any = None, summary_target_ratio: float = 0.20, protect_last_n: int = 20,
-        min_tail_user_messages: int = 1, proactive_prune_tokens: int = 0,
-        proactive_prune_min_result_chars: int = 8000, proactive_prune_min_reclaim_tokens: int = 4096,
-        tail_mode: str = "lean",
-    ) -> None:
-        """Install the config-derived knobs, normalised as construction does; ``__init__`` calls this too.
-
-        The defaults are the constructor's, so an omitted keyword restores what a fresh compressor would
-        hold: a live config edit that removed a key gets the construction value without reading
-        ``__init__``'s signature. The model, route, window and session state are left alone; the cached
-        trigger and tail budget are dropped so the next read re-derives them from the new percent and cap.
-        """
-        # "lean" = small clamped tail + verbatim-user summary section; "legacy" = 0.20*window tail.
-        self.tail_mode = tail_mode if tail_mode in ("legacy", "lean") else "lean"
-        # Per-model overrides (longest substring match wins); floor applied on top.
-        self.model_thresholds = model_thresholds or {}
-        # Raw config value, before override/floor; fallback when switching to a model with no override.
-        self._config_threshold_percent = threshold_percent
-        self._base_threshold_percent = resolve_model_threshold(
-            self.model, self.model_thresholds, threshold_percent, self.provider)
-        self._configured_threshold_percent = self._base_threshold_percent
-        # The raise-only small-context floor needs the window; before it resolves, the base percent stands
-        # (_resolve_context_length applies the floor on first resolution).
-        resolved = self._resolved_context_length
-        self.threshold_percent = (self._base_threshold_percent if resolved is None
-                                  else self._effective_threshold_percent(resolved, self._base_threshold_percent))
-        # Effective trigger = min(ratio threshold, cap); re-applied in update_model().
-        self.threshold_tokens_cap = self._coerce_threshold_tokens_cap(threshold_tokens_cap)
-        self.protect_last_n = protect_last_n
-        # Proactive prune runs independently of the full-compression trigger. 0 = disabled.
-        self.proactive_prune_tokens = int(proactive_prune_tokens or 0)
-        # Floor at 200 chars: below that a summary can exceed what it replaces and pass 2 re-summarizes
-        # its own output every turn. Configured 0 keeps the 8000 default via `or`.
-        self.proactive_prune_min_result_chars = max(_PRUNE_MIN_CHARS, int(proactive_prune_min_result_chars or 8000))
-        # Every commit breaks the prompt-cache prefix; require a meaningful reclaim batch so fires are episodic.
-        self.proactive_prune_min_reclaim_tokens = max(0, int(proactive_prune_min_reclaim_tokens or 0))
-        self.min_tail_user_messages = min_tail_user_messages
-        self.summary_target_ratio = max(0.10, min(summary_target_ratio, 0.80))
-        self._threshold_tokens = self._tail_token_budget = None
+    def preview_threshold_tokens(self, model: str, context_length: int, provider: str = "") -> int:
+        """The trigger ``update_model`` would install, without mutating state."""
+        return self._derive_trigger(model, context_length, provider)[2]
 
     def apply_config(
         self, *, threshold_percent: float = 0.50, model_thresholds: Mapping[str, float] | None = None,
@@ -986,7 +968,8 @@ class ContextCompressor(
         runtime_changed = (model, provider, base_url, api_mode) != (self.model, self.provider, self.base_url, self.api_mode)
         self.model, self.base_url, self.api_key, self.provider, self.api_mode = model, base_url, api_key, provider, api_mode
         self.context_length = context_length
-        # None keeps the reservation (same-route recompute, #43547); a route change calls set_output_reservation first.
+        # max_tokens=None means "unspecified": keep the existing output reservation.
+        # A switch that genuinely changes the output budget passes the new value explicitly. (#43547)
         if max_tokens is not None:
             self.max_tokens = self._coerce_max_tokens(max_tokens)
         if runtime_changed:
@@ -995,7 +978,7 @@ class ContextCompressor(
             # window, grown local window, tier cap) keeps it: the summariser did not change (#114707).
             self._aux_context_ceiling = None
         self._base_threshold_percent, self.threshold_percent, self.threshold_tokens = self._derive_trigger(
-            model, context_length, provider, self.max_tokens)
+            model, context_length, provider)
         self._apply_threshold_tokens_cap()
         # Reset to None so the property recomputes via the mode-aware path (not the legacy formula).
         self._tail_token_budget = None
@@ -1033,9 +1016,6 @@ class ContextCompressor(
 
     # Structural no-op (nothing eligible) is not an ineffective attempt: defer retries instead of striking.
     _STRUCTURAL_NO_OP_BACKOFF_SECONDS = 300.0
-
-    def set_output_reservation(self, max_tokens: Any) -> None:  # a route change; the next update_model() applies it
-        self.max_tokens = self._coerce_max_tokens(max_tokens)
 
     @staticmethod
     def _coerce_max_tokens(value: Any) -> int | None:
