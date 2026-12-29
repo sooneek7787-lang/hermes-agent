@@ -331,9 +331,12 @@ def _hermetic_environment(tmp_path, tmp_path_factory, monkeypatch):
     # 1. Blank every credential-shaped env var that's currently set.
     # Bridge ownership markers and bridged config families too (env_filter._BRIDGED_ENV_PREFIXES):
     # an earlier test's real config load leaves them in os.environ, and a later test's setenv of
-    # the same value would then read as the bridge's own leftover.
+    # the same value would then read as the bridge's own leftover. HERMES_SESSION_* joins the
+    # sweep so invariant 4 (no gateway-session inheritance) holds even when the pytest process
+    # itself runs inside a live gateway session (its ambient env would otherwise leak in).
     for name in list(os.environ.keys()):
-        if _looks_like_credential(name) or name.startswith(_BRIDGED_ENV_PREFIXES):
+        if (_looks_like_credential(name) or name.startswith(_BRIDGED_ENV_PREFIXES)
+                or name.startswith("HERMES_SESSION_")):
             monkeypatch.delenv(name, raising=False)
 
     # 2. Blank behavioral HERMES_* vars that could change test semantics.
