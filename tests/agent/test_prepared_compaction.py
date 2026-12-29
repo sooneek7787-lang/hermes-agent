@@ -843,7 +843,7 @@ def test_splice_carries_the_passs_main_model_fallback_and_call_telemetry(monkeyp
 
 def _loop_response(*, prompt_tokens: int, tool_call_id: str | None = None, content=None):
     tool_calls = [SimpleNamespace(
-        id=tool_call_id, type="function", function=SimpleNamespace(name="web_search", arguments='{"query": "q"}'),
+        id=tool_call_id, type="function", function=SimpleNamespace(name="web_search", arguments=f'{{"query": "q-{tool_call_id}"}}'),  # distinct args per call: the fork's tool-result cache keys on (name, args)
     )] if tool_call_id else None
     msg = SimpleNamespace(content=content, tool_calls=tool_calls, reasoning_content=None, reasoning=None)
     resp = SimpleNamespace(
