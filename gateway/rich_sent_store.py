@@ -13,11 +13,15 @@ from __future__ import annotations
 
 import asyncio
 import os
+import stat
 import threading
 import time
+from contextlib import suppress
+from pathlib import Path
 from typing import Optional
 from utils import atomic_json_write, read_json_or_empty
 
+INDEX_FILENAME = "rich_sent_index.json"
 _MAX_ENTRIES = 1000
 _MAX_TEXT_CHARS = 2000
 # ``atomic_json_write`` makes each WRITE atomic, not the load/merge/save triple.
@@ -108,8 +112,8 @@ def _update(chat_id, message_id, fields: dict) -> bool:
             if len(data) > _MAX_ENTRIES:  # trim oldest by timestamp
                 for k, _ in sorted(data.items(), key=lambda kv: kv[1].get("ts", 0))[: len(data) - _MAX_ENTRIES]:
                     data.pop(k, None)
-            # Owner-only: the index holds message text; also narrows a file an older release wrote at umask.
-            atomic_json_write(path, data, indent=None, mode=0o600)  # see _LOCK
+            # An explicit mode also narrows a file an older release wrote at umask.
+            atomic_json_write(path, data, indent=None, mode=claim_index_mode(path))  # see _LOCK
         except Exception:
             return False
     return True
