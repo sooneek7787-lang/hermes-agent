@@ -57,7 +57,7 @@ class TestInlineFormatting:
     def test_bracketed_markdown_label_becomes_link_element(self):
         """rich_text link text keeps a label's balanced/escaped brackets instead of leaving raw markdown."""
         blocks = render_blocks("- [[Fix] Harden tokens](https://e.com/1) and [\\[16\\]](https://e.com/2)")
-        els = [b for b in blocks if b["type"] == "rich_text"][0]["elements"][0]["elements"][0]["elements"]
+        els = next(b for b in blocks if b["type"] == "rich_text")["elements"][0]["elements"][0]["elements"]
         links = [(e["url"], e["text"]) for e in els if e.get("type") == "link"]
         assert links == [("https://e.com/1", "[Fix] Harden tokens"), ("https://e.com/2", "[16]")]
         assert not any("](" in (e.get("text") or "") for e in els)
