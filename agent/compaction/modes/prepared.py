@@ -972,8 +972,9 @@ def adopt(compressor: Any, prepared: PreparedSummary) -> None:
                 state._taken = None
             state.spliced_attempt_id = telemetry.get("attempt_id") if isinstance(telemetry, dict) else None
     compressor._record_summary_success(prepared.body)
-    if not prepared.restored and prepared.call_state is not None:
-        prepared.call_state.apply_to(compressor)
+    if not prepared.restored:  # a pre-update pass recorded a dict: apply_call_state reads both
+        from agent.compaction.modes.summary_call_state import apply_call_state
+        apply_call_state(compressor, prepared.call_state)
     if isinstance(telemetry, dict):
         telemetry.update({key: value for key, value in prepared.telemetry.items() if value is not None})
         telemetry["prepared_summary"] = True

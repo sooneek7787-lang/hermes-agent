@@ -4,7 +4,7 @@ from types import SimpleNamespace
 
 import pytest
 
-from agent.context_compressor import ContextCompressor
+from agent.compaction.context_compressor import ContextCompressor
 from agent.model_metadata import MINIMUM_CONTEXT_LENGTH, get_cached_context_length
 from agent.turn_overflow import _adopt_provider_context_limit
 
