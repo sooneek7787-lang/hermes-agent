@@ -1936,6 +1936,14 @@ def check_execute_code_guard(code: str | Callable[[], str], env_type: str, has_h
     if _bypass_honoured(approval_mode):
         return _approved()
 
+    # Kanban-worker scope allowlist (F7, gap-plan 30.12 §3.1 option A): a board worker is headless
+    # by design and HERMES_KANBAN_TASK is its dispatch marker (kanban_db_dispatch sets it). browser_exec
+    # is allowed for that class of runs — a worker losing the browser tool otherwise routes around it via
+    # raw CDP, which the gate does not see. execute_code is deliberately NOT covered: it keeps the
+    # unattended-approval contract. CDP stays a diagnostic channel.
+    if tool == "browser_exec" and os.environ.get("HERMES_KANBAN_TASK", "").strip():
+        return _approved()
+
     # (-q clears the presence flags, but its unattended context resolves first anyway.)
     approval_callback, is_cli, is_gateway, is_ask = _presence()
     # Nobody can approve arbitrary code in -q / cron / unattended sessions.
