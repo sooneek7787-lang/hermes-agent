@@ -459,6 +459,20 @@ def _recover_payload_too_large(st: _Recovery, _retry: TurnRetryState, error_msg:
     )
 
 
+def _output_cap_compression_admitted(st: _Recovery, request_tokens: int) -> bool:
+    """The agent's ``CompactionSession.on_overflow`` verdict on compressing after an output-cap rejection."""
+    from agent.compaction.turn.admission import decision_session, overflow_latch_admission, overflow_verdict
+
+    agent = st.agent
+    _policy, verdict = overflow_verdict(
+        decision_session(agent), "", request_tokens, now_monotonic=time.monotonic(), now_wall=time.time(),
+        admission=overflow_latch_admission(agent.context_compressor),
+    )
+    if not verdict.allow:
+        logger.info("%sOutput-cap retry without compression: %s", agent.log_prefix, verdict.reason)
+    return verdict.allow
+
+
 def _clamp_output_cap(st: _Recovery, _retry: TurnRetryState, available_out: int, old_ctx: int) -> OverflowVerdict:
     """Output-cap error ("max_tokens too large": input fits but input + max_tokens >
     window). The provider's available_tokens is the authoritative bound; also estimate

@@ -258,11 +258,26 @@ class _CompressorOwner(Protocol):
     context_compressor: Any
 
 
+def _preparing_engine(compressor: Any) -> Any:
+    """``compressor`` when it can prepare ahead (``PreparedEngine``), else None."""
+    from agent.compaction.protocols import PreparedEngine
+    return compressor if isinstance(compressor, PreparedEngine) else None
+
+
 def _prepared_state(compressor: Any) -> Any:
     """The ``prepared_compaction`` slot of an engine that can prepare (``PreparedEngine``), else None."""
     from agent.compaction.protocols import PreparedEngine
 
     return compressor.prepared_compaction if isinstance(compressor, PreparedEngine) else None
+
+
+def _agent_prepared(agent: Any) -> tuple[Any, Any]:
+    """``(engine, prepared state)`` of *agent*. The release/save/forget hooks and ``hand_over`` are also handed
+    ``None`` or the gateway agent cache's pending sentinel (no agent yet), which own no engine: ``(None, None)``."""
+    from agent.compaction.host_defaults import context_engine_of
+
+    compressor = context_engine_of(agent)
+    return compressor, _prepared_state(compressor)
 
 
 def _output_cap_inputs(agent: Any) -> tuple[Any, ...]:
@@ -1168,8 +1183,9 @@ def adopt(compressor: Any, prepared: PreparedSummary) -> None:
                 state._taken = None
             state.spliced_attempt_id = telemetry.get("attempt_id") if isinstance(telemetry, dict) else None
     compressor._record_summary_success(prepared.body)
-    if not prepared.restored:
-        _apply_summary_call_state(compressor, prepared.call_state)
+    if not prepared.restored:  # a pre-update pass recorded a dict: apply_call_state reads both
+        from agent.compaction.modes.summary_call_state import apply_call_state
+        apply_call_state(compressor, prepared.call_state)
     if isinstance(telemetry, dict):
         telemetry.update({key: value for key, value in prepared.telemetry.items() if value is not None})
         telemetry["prepared_summary"] = True

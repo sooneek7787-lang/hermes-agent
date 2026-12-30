@@ -148,6 +148,14 @@ def _persist_compression_count(compressor: Any, *, committed: bool = True) -> No
         builtin.sync_durable_compression_count()
 
 
+def _restore_compression_count(compressor: Any, snapshot: dict) -> None:
+    """Undo compress()'s count of an attempt whose session commit failed, so a later durable write (the next
+    commit, or a rebind) does not store a compaction that never happened."""
+    builtin = _builtin_compressor(compressor)
+    if builtin is not None and isinstance(snapshot.get("compression_count"), int):
+        builtin.compression_count = snapshot["compression_count"]
+
+
 def _last_summary_error(compressor: Any) -> Optional[str]:
     """The built-in compressor's last summary failure; other engines report none."""
     builtin = _builtin_compressor(compressor)
