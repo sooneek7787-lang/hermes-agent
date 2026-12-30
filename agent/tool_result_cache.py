@@ -62,7 +62,7 @@ def args_fingerprint(args: Any) -> str:
     return hashlib.sha256(canonical.encode("utf-8")).hexdigest()
 
 
-def _entry_stored_at(entry: "_CacheEntry") -> float:
+def _entry_stored_at(entry: _CacheEntry) -> float:
     return entry.stored_at
 
 

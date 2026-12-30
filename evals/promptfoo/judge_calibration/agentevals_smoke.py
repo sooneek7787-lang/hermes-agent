@@ -165,7 +165,7 @@ def main():
         else:
             score, reasoning = out, None
         results["llm_judge"] = {"score": score, "reasoning": reasoning}
-    except Exception as e:  # noqa: BLE001
+    except Exception as e:
         results["llm_judge_error"] = str(e)[:300]
         if args.strip_strict or "strict" in str(e).lower() or "400" in str(e):
             print("[retry with strict-stripping adapter]", flush=True)
@@ -184,7 +184,7 @@ def main():
 
     out_path = os.path.join(os.path.dirname(os.path.abspath(__file__)), "results", "agentevals_smoke.json")
     os.makedirs(os.path.dirname(out_path), exist_ok=True)
-    with open(out_path, "w") as f:
+    with open(out_path, "w", encoding="utf-8") as f:
         json.dump({"model": MODEL, "base_url": BASE_URL, "results": results}, f, indent=2, ensure_ascii=False)
     print(json.dumps(results, indent=2, ensure_ascii=False)[:3000])
     print(f"\nwritten: {out_path}")

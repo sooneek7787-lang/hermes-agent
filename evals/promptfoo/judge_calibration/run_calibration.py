@@ -36,7 +36,7 @@ for _v in ("OPENBLAS_NUM_THREADS", "OMP_NUM_THREADS", "MKL_NUM_THREADS", "NUMEXP
 HERE = Path(__file__).resolve().parent
 sys.path.insert(0, str(HERE))
 
-from scenarios import (  # noqa: E402
+from scenarios import (
     JUDGE_SCHEMA,
     LABEL_FRACTION,
     LABEL_SEED,
@@ -70,7 +70,7 @@ def llm_chat(base_url, model, messages, *, effort=None, response_format=None, ti
             with urllib.request.urlopen(req, timeout=timeout) as r:
                 resp = json.loads(r.read())
             return resp["choices"][0]["message"].get("content") or ""
-        except Exception as e:  # noqa: BLE001
+        except Exception as e:
             last = e
             if attempt < retries:
                 time.sleep(2 * (attempt + 1))
@@ -143,7 +143,7 @@ def phase_label(state):
     rng = random.Random(LABEL_SEED)
     labeled = set(rng.sample(keys, LABEL_FRACTION))
     for key in keys:
-        rec = state["judged"][key]
+        state["judged"][key]
         expected = state["generated"][key]["expected"]
         label = ground_truth(state["generated"][key]["response"], expected)
         state["labels"][key] = {
@@ -227,10 +227,10 @@ def phase_analyze(state, out_path):
                     if k in ("difference", "ci_lower", "ci_upper", "p_value",
                              "conditional_on_transport", "method")
                 }
-            except Exception as e:  # noqa: BLE001
+            except Exception as e:
                 comparisons[v] = {"error": str(e)}
         cje_block = {"summary": summary, "comparisons": comparisons}
-    except Exception as e:  # noqa: BLE001
+    except Exception as e:
         cje_block = {"error": f"cje analysis failed: {e}"}
 
     out = {

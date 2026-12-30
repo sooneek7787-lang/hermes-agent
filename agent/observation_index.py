@@ -27,17 +27,17 @@ from pathlib import Path
 from typing import Any, Mapping, Sequence
 
 __all__ = [
-    "OBSERVATION_CATEGORY",
     "DEFAULT_TOP_K",
-    "MAX_OBS_CHARS",
     "INDEX_BUDGET_CHARS",
-    "session_tag",
+    "MAX_OBS_CHARS",
+    "OBSERVATION_CATEGORY",
+    "build_start_index",
     "default_db_path",
     "observations_from_transcript",
-    "record_session_observations",
     "record_observations_for_session",
-    "build_start_index",
+    "record_session_observations",
     "session_start_index_part",
+    "session_tag",
 ]
 
 OBSERVATION_CATEGORY = "observation"

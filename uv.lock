@@ -2128,7 +2128,7 @@ dependencies = [
     { name = "httpx", extra = ["socks"] },
     { name = "jinja2" },
     { name = "markdown" },
-    { name = "nemo-relay", marker = "(platform_machine == 'aarch64' and 'android' not in platform_release and sys_platform == 'linux') or (platform_machine == 'x86_64' and 'android' not in platform_release and sys_platform == 'linux') or (platform_machine == 'arm64' and sys_platform == 'darwin') or (platform_machine == 'AMD64' and sys_platform == 'win32') or (platform_machine == 'ARM64' and sys_platform == 'win32')" },
+    { name = "nemo-relay", marker = "(platform_machine == 'aarch64' or platform_machine == 'x86_64') and 'android' not in platform_release and sys_platform == 'linux' or platform_machine == 'arm64' and sys_platform == 'darwin' or (platform_machine == 'AMD64' or platform_machine == 'ARM64') and sys_platform == 'win32'" },
     { name = "openai" },
     { name = "packaging" },
     { name = "pathspec" },
@@ -2145,7 +2145,7 @@ dependencies = [
     { name = "pywin32", marker = "sys_platform == 'win32'" },
     { name = "pywinpty", marker = "sys_platform == 'win32'" },
     { name = "qrcode" },
-    { name = "quickjs-ng", marker = "(implementation_name == 'cpython' and platform_machine == 'aarch64' and 'android' not in platform_release and sys_platform == 'linux') or (implementation_name == 'cpython' and platform_machine == 'x86_64' and 'android' not in platform_release and sys_platform == 'linux') or (implementation_name == 'cpython' and platform_machine == 'arm64' and sys_platform == 'darwin') or (implementation_name == 'cpython' and platform_machine == 'AMD64' and sys_platform == 'win32')" },
+    { name = "quickjs-ng", marker = "implementation_name == 'cpython' and ((platform_machine == 'aarch64' and 'android' not in platform_release and sys_platform == 'linux') or (platform_machine == 'x86_64' and 'android' not in platform_release and sys_platform == 'linux') or (platform_machine == 'arm64' and sys_platform == 'darwin') or (platform_machine == 'AMD64' and sys_platform == 'win32'))" },
     { name = "requests" },
     { name = "resvg-py" },
     { name = "rich" },
@@ -2276,6 +2276,10 @@ matrix-e2ee = [
     { name = "pycryptodome", marker = "sys_platform == 'linux'" },
     { name = "unpaddedbase64", marker = "sys_platform == 'linux'" },
     { name = "vodozemac", marker = "sys_platform == 'linux'" },
+]
+matrix-libolm = [
+    { name = "mautrix", extra = ["encryption"], marker = "sys_platform == 'linux'" },
+    { name = "python-olm", marker = "sys_platform == 'linux'" },
 ]
 mcp = [
     { name = "httpx2" },
@@ -2428,15 +2432,15 @@ test = [
 requires-dist = [
     { name = "agent-client-protocol", marker = "extra == 'acp'", specifier = "==0.9.0" },
     { name = "aiohttp", marker = "python_full_version >= '3.14'", specifier = "==3.14.5" },
-    { name = "aiohttp", marker = "(sys_platform == 'darwin' and extra == 'matrix') or (sys_platform == 'linux' and extra == 'matrix') or (sys_platform == 'win32' and extra == 'matrix')", specifier = "==3.14.5" },
+    { name = "aiohttp", marker = "(sys_platform == 'darwin' or sys_platform == 'linux' or sys_platform == 'win32') and extra == 'matrix'", specifier = "==3.14.5" },
     { name = "aiohttp", marker = "extra == 'messaging'", specifier = "==3.14.5" },
     { name = "aiohttp", marker = "extra == 'slack'", specifier = "==3.14.5" },
     { name = "aiohttp", marker = "extra == 'sms'", specifier = "==3.14.5" },
     { name = "aiohttp", marker = "extra == 'teams'", specifier = "==3.14.5" },
-    { name = "aiohttp-socks", marker = "(sys_platform == 'darwin' and extra == 'matrix') or (sys_platform == 'linux' and extra == 'matrix') or (sys_platform == 'win32' and extra == 'matrix')", specifier = "==0.12.0" },
-    { name = "aiosqlite", marker = "(sys_platform == 'darwin' and extra == 'matrix') or (sys_platform == 'linux' and extra == 'matrix') or (sys_platform == 'win32' and extra == 'matrix')", specifier = "==0.22.1" },
+    { name = "aiohttp-socks", marker = "(sys_platform == 'darwin' or sys_platform == 'linux' or sys_platform == 'win32') and extra == 'matrix'", specifier = "==0.12.0" },
+    { name = "aiosqlite", marker = "(sys_platform == 'darwin' or sys_platform == 'linux' or sys_platform == 'win32') and extra == 'matrix'", specifier = "==0.22.1" },
     { name = "anthropic", marker = "extra == 'anthropic'", specifier = "==0.125.0" },
-    { name = "asyncpg", marker = "(sys_platform == 'darwin' and extra == 'matrix') or (sys_platform == 'linux' and extra == 'matrix') or (sys_platform == 'win32' and extra == 'matrix')", specifier = "==0.32.0" },
+    { name = "asyncpg", marker = "(sys_platform == 'darwin' or sys_platform == 'linux' or sys_platform == 'win32') and extra == 'matrix'", specifier = "==0.32.0" },
     { name = "av", marker = "(platform_machine != 'x86_64' and sys_platform == 'darwin' and extra == 'stt-whisper') or (platform_machine != 'ARM64' and sys_platform == 'win32' and extra == 'stt-whisper') or (sys_platform != 'android' and sys_platform != 'darwin' and sys_platform != 'win32' and extra == 'stt-whisper')", specifier = "==18.1.1" },
     { name = "av", marker = "(platform_machine != 'x86_64' and sys_platform == 'darwin' and extra == 'voice') or (platform_machine != 'ARM64' and sys_platform == 'win32' and extra == 'voice') or (sys_platform != 'android' and sys_platform != 'darwin' and sys_platform != 'win32' and extra == 'voice')", specifier = "==18.1.1" },
     { name = "azure-identity", marker = "extra == 'azure-identity'", specifier = "==1.27.1" },
@@ -2470,7 +2474,7 @@ requires-dist = [
     { name = "google-auth", marker = "extra == 'vertex'", specifier = "==2.63.6" },
     { name = "google-auth-httplib2", marker = "extra == 'google'", specifier = "==0.4.4" },
     { name = "google-auth-oauthlib", marker = "extra == 'google'", specifier = "==1.5.0" },
-    { name = "google-cloud-pubsub", marker = "(platform_machine != 'ARM64' and extra == 'google-chat') or (sys_platform != 'win32' and extra == 'google-chat')", specifier = "==2.44.1" },
+    { name = "google-cloud-pubsub", marker = "(platform_machine != 'ARM64' or sys_platform != 'win32') and extra == 'google-chat'", specifier = "==2.44.1" },
     { name = "hermes-agent", extras = ["acp"], marker = "extra == 'all'" },
     { name = "hermes-agent", extras = ["acp"], marker = "extra == 'termux'" },
     { name = "hermes-agent", extras = ["cron"], marker = "extra == 'all'" },
@@ -2499,15 +2503,16 @@ requires-dist = [
     { name = "kittentts", marker = "(platform_machine != 'x86_64' and sys_platform == 'darwin' and extra == 'kittentts') or (platform_machine != 'ARM64' and sys_platform == 'win32' and extra == 'kittentts') or (sys_platform != 'android' and sys_platform != 'darwin' and sys_platform != 'win32' and extra == 'kittentts')", url = "https://github.com/KittenML/KittenTTS/releases/download/0.8.1/kittentts-0.8.1-py3-none-any.whl" },
     { name = "lark-oapi", marker = "extra == 'feishu'", specifier = "==1.9.0" },
     { name = "markdown", marker = "python_full_version >= '3.14'", specifier = "==3.11.4" },
-    { name = "mautrix", marker = "(sys_platform == 'darwin' and extra == 'matrix') or (sys_platform == 'linux' and extra == 'matrix') or (sys_platform == 'win32' and extra == 'matrix')", specifier = "==0.21.2" },
+    { name = "mautrix", marker = "(sys_platform == 'darwin' or sys_platform == 'linux' or sys_platform == 'win32') and extra == 'matrix'", specifier = "==0.21.2" },
     { name = "mautrix", marker = "sys_platform == 'linux' and extra == 'matrix-e2ee'", specifier = "==0.21.2" },
+    { name = "mautrix", extras = ["encryption"], marker = "sys_platform == 'linux' and extra == 'matrix-libolm'", specifier = "==0.21.2" },
     { name = "mcp", marker = "extra == 'computer-use'", specifier = "==2.3.0" },
     { name = "mcp", marker = "extra == 'mcp'", specifier = "==2.3.0" },
     { name = "microsoft-teams-apps", marker = "extra == 'teams'", specifier = "==2.3.0" },
     { name = "misaki", extras = ["en"], marker = "(platform_machine != 'x86_64' and sys_platform == 'darwin' and extra == 'kittentts') or (platform_machine != 'ARM64' and sys_platform == 'win32' and extra == 'kittentts') or (sys_platform != 'android' and sys_platform != 'darwin' and sys_platform != 'win32' and extra == 'kittentts')", git = "https://github.com/NousResearch/misaki.git?rev=f03fd2be7346952a83d3d4845c217fc7667f322d" },
     { name = "mistralai", marker = "extra == 'mistral'", specifier = "==2.10.1" },
     { name = "modal", marker = "extra == 'modal'", specifier = "==1.7.0" },
-    { name = "nemo-relay", marker = "(python_full_version >= '3.14' and platform_machine == 'aarch64' and 'android' not in platform_release and sys_platform == 'linux') or (python_full_version >= '3.14' and platform_machine == 'x86_64' and 'android' not in platform_release and sys_platform == 'linux') or (python_full_version >= '3.14' and platform_machine == 'arm64' and sys_platform == 'darwin') or (python_full_version >= '3.14' and platform_machine == 'AMD64' and sys_platform == 'win32') or (python_full_version >= '3.14' and platform_machine == 'ARM64' and sys_platform == 'win32')", specifier = ">=1.0,<2" },
+    { name = "nemo-relay", marker = "python_full_version >= '3.14' and ((platform_machine == 'aarch64' and 'android' not in platform_release and sys_platform == 'linux') or (platform_machine == 'x86_64' and 'android' not in platform_release and sys_platform == 'linux') or (platform_machine == 'arm64' and sys_platform == 'darwin') or (platform_machine == 'AMD64' and sys_platform == 'win32') or (platform_machine == 'ARM64' and sys_platform == 'win32'))", specifier = ">=1.0,<2" },
     { name = "neutts", extras = ["all"], marker = "python_full_version < '3.14' and extra == 'neutts'", specifier = "==1.4.1" },
     { name = "numpy", marker = "extra == 'audio-io'", specifier = "==2.5.5" },
     { name = "numpy", marker = "extra == 'voice'", specifier = "==2.5.5" },
@@ -2544,6 +2549,7 @@ requires-dist = [
     { name = "python-dotenv", marker = "python_full_version >= '3.14'", specifier = "==1.2.4" },
     { name = "python-multipart", marker = "python_full_version >= '3.14'", specifier = ">=0.0.9,<1" },
     { name = "python-multipart", marker = "extra == 'web'", specifier = "==0.0.34" },
+    { name = "python-olm", marker = "sys_platform == 'linux' and extra == 'matrix-libolm'", specifier = "==3.2.16" },
     { name = "python-pptx", marker = "extra == 'documents'", specifier = "==1.0.2" },
     { name = "python-telegram-bot", extras = ["webhooks"], marker = "extra == 'messaging'", specifier = "==22.8" },
     { name = "python-telegram-bot", extras = ["webhooks"], marker = "extra == 'telegram'", specifier = "==22.8" },
@@ -2553,13 +2559,13 @@ requires-dist = [
     { name = "qrcode", marker = "python_full_version >= '3.14'", specifier = "==7.4.2" },
     { name = "qrcode", marker = "extra == 'feishu'", specifier = "==7.4.2" },
     { name = "qrcode", marker = "extra == 'messaging'", specifier = "==7.4.2" },
-    { name = "quickjs-ng", marker = "(python_full_version >= '3.14' and implementation_name == 'cpython' and platform_machine == 'aarch64' and 'android' not in platform_release and sys_platform == 'linux') or (python_full_version >= '3.14' and implementation_name == 'cpython' and platform_machine == 'x86_64' and 'android' not in platform_release and sys_platform == 'linux') or (python_full_version >= '3.14' and implementation_name == 'cpython' and platform_machine == 'arm64' and sys_platform == 'darwin') or (python_full_version >= '3.14' and implementation_name == 'cpython' and platform_machine == 'AMD64' and sys_platform == 'win32')", specifier = "==0.18.0.2" },
+    { name = "quickjs-ng", marker = "python_full_version >= '3.14' and implementation_name == 'cpython' and ((platform_machine == 'aarch64' and 'android' not in platform_release and sys_platform == 'linux') or (platform_machine == 'x86_64' and 'android' not in platform_release and sys_platform == 'linux') or (platform_machine == 'arm64' and sys_platform == 'darwin') or (platform_machine == 'AMD64' and sys_platform == 'win32'))", specifier = "==0.18.0.2" },
     { name = "reportlab", marker = "extra == 'documents'", specifier = "==5.1.3" },
     { name = "requests", marker = "python_full_version >= '3.14'", specifier = "==2.34.2" },
     { name = "resvg-py", marker = "python_full_version >= '3.14'", specifier = "==0.5.0" },
     { name = "rich", marker = "python_full_version >= '3.14'", specifier = "==14.3.4" },
     { name = "ruamel-yaml", marker = "python_full_version >= '3.14'", specifier = "==0.18.16" },
-    { name = "ruamel-yaml-clib", marker = "(python_full_version >= '3.14' and platform_machine in 'x86_64 aarch64 i686' and platform_python_implementation == 'CPython' and sys_platform == 'linux') or (python_full_version >= '3.14' and platform_machine in 'AMD64 x86' and platform_python_implementation == 'CPython' and sys_platform == 'win32') or (python_full_version >= '3.14' and platform_python_implementation == 'CPython' and sys_platform == 'darwin')", specifier = "==0.2.15" },
+    { name = "ruamel-yaml-clib", marker = "python_full_version >= '3.14' and ((platform_machine in 'x86_64 aarch64 i686' and platform_python_implementation == 'CPython' and sys_platform == 'linux') or (platform_machine in 'AMD64 x86' and platform_python_implementation == 'CPython' and sys_platform == 'win32') or (platform_python_implementation == 'CPython' and sys_platform == 'darwin'))", specifier = "==0.2.15" },
     { name = "sentencepiece", marker = "extra == 'wake'", specifier = "==0.2.2" },
     { name = "sentencepiece", marker = "extra == 'wake-sherpa'", specifier = "==0.2.2" },
     { name = "sherpa-onnx", marker = "extra == 'wake'", specifier = "==1.13.8" },
@@ -3445,6 +3451,14 @@ dependencies = [
 sdist = { url = "https://files.pythonhosted.org/packages/f2/06/377e81ea7de50bb13895fa1f2f5c1b7e7ef31d23aff350ceb2efe5574e0b/mautrix-0.21.2.tar.gz", hash = "sha256:72f3c807b04bf90ab9e595b03f4f67e1265721619215facb9b364e05731fe828", size = 255179, upload-time = "2026-11-20T11:34:51.364Z" }
 wheels = [
     { url = "https://files.pythonhosted.org/packages/33/b3/1ca4307ac5b59d1db2b59735eed3df040e510ab526ca53c704d801d1277b/mautrix-0.21.2-py3-none-any.whl", hash = "sha256:ef8897bf0c6b35792c539eb893866b77056c641a83b416c3095fbd4030c35cd8", size = 334475, upload-time = "2026-11-20T11:34:49.929Z" },
+]
+
+[package.optional-dependencies]
+encryption = [
+    { name = "base58" },
+    { name = "pycryptodome" },
+    { name = "python-olm" },
+    { name = "unpaddedbase64" },
 ]
 
 [[package]]
@@ -5402,6 +5416,23 @@ source = { registry = "https://pypi.org/simple" }
 sdist = { url = "https://files.pythonhosted.org/packages/7e/c0/c753d487a83d873f6946cee6cbc26cea3fe59a476ad0de99a14938a2fbd8/python_multipart-0.0.34.tar.gz", hash = "sha256:b998ae90ca6e1e363261ce2e0e230281b8af53867b757970abd69ee9edcd843a", size = 52456, upload-time = "2026-11-16T10:40:38.261Z" }
 wheels = [
     { url = "https://files.pythonhosted.org/packages/f5/0e/090c52b122d8ec5fa37942c1410fea9cf04ce98bca0c84dde7f0aa11594d/python_multipart-0.0.34-py3-none-any.whl", hash = "sha256:ebacd224bd686eee2f9aa1066a657affe07435a185834e05e5235e2e59173e91", size = 32585, upload-time = "2026-11-16T10:40:37.119Z" },
+]
+
+[[package]]
+name = "python-olm"
+version = "3.2.16"
+source = { registry = "https://pypi.org/simple" }
+dependencies = [
+    { name = "cffi" },
+]
+sdist = { url = "https://files.pythonhosted.org/packages/b8/eb/23ca73cbdc8c7466a774e515dfd917d9fbe747c1257059246fdc63093f04/python-olm-3.2.16.tar.gz", hash = "sha256:a1c47fce2505b7a16841e17694cbed4ed484519646ede96ee9e89545a49643c9", size = 2705522, upload-time = "2023-11-28T19:26:40.578Z" }
+wheels = [
+    { url = "https://files.pythonhosted.org/packages/6a/5c/34af434e8397503ded1d5e88d9bfef791cfa650e51aee5bbc74f9fe9595b/python_olm-3.2.16-cp311-cp311-manylinux_2_17_aarch64.manylinux2014_aarch64.whl", hash = "sha256:7c528a71df69db23ede6651d149c691c569cf852ddd16a28d1d1bdf923ccbfa6", size = 293049, upload-time = "2023-11-28T19:25:08.213Z" },
+    { url = "https://files.pythonhosted.org/packages/a8/50/da98e66dee3f0384fa0d350aa3e60865f8febf86e14dae391f89b626c4b7/python_olm-3.2.16-cp311-cp311-manylinux_2_17_x86_64.manylinux2014_x86_64.whl", hash = "sha256:d41ce8cf04bfe0986c802986d04d2808fbb0f8ddd7a5a53c1f2eef7a9db76ae1", size = 300758, upload-time = "2023-11-28T19:25:12.62Z" },
+    { url = "https://files.pythonhosted.org/packages/6e/d9/a0294653a8b34470c8a5c5316397bbbbd39f6406aea031eec60c638d3169/python_olm-3.2.16-cp311-cp311-manylinux_2_5_i686.manylinux1_i686.manylinux_2_17_i686.manylinux2014_i686.whl", hash = "sha256:6862318d4970de508db8b84ad432e2f6b29286f91bfc136020cbb2aa2cf726fc", size = 296357, upload-time = "2023-11-28T19:25:17.228Z" },
+    { url = "https://files.pythonhosted.org/packages/6b/56/652349f97dc2ce6d1aed43481d179c775f565e68796517836406fb7794c7/python_olm-3.2.16-cp312-cp312-manylinux_2_17_aarch64.manylinux2014_aarch64.whl", hash = "sha256:16bbb209d43d62135450696526ed0a811150e9de9df32ed91542bf9434e79030", size = 293671, upload-time = "2023-11-28T19:25:21.525Z" },
+    { url = "https://files.pythonhosted.org/packages/39/ee/1e15304ac67d3a7ebecbcac417d6479abb7186aad73c6a035647938eaa8e/python_olm-3.2.16-cp312-cp312-manylinux_2_17_x86_64.manylinux2014_x86_64.whl", hash = "sha256:45e76b3f5060a5cf8451140d6c7e3b438f972ff432b6f39d0ca2c7f2296509bb", size = 301030, upload-time = "2023-11-28T19:25:26.634Z" },
+    { url = "https://files.pythonhosted.org/packages/79/93/f6729f10149305262194774d6c8b438c0b084740cf239f48ab97b4df02fa/python_olm-3.2.16-cp312-cp312-manylinux_2_5_i686.manylinux1_i686.manylinux_2_17_i686.manylinux2014_i686.whl", hash = "sha256:10a5e68a2f4b5a2bfa5fdb5dbfa22396a551730df6c4a572235acaa96e997d3f", size = 297000, upload-time = "2023-11-28T19:25:31.045Z" },
 ]
 
 [[package]]

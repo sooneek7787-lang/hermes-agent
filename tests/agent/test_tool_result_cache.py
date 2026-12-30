@@ -18,7 +18,7 @@ from agent.tool_result_cache import (
     args_fingerprint,
     get_tool_result_cache,
 )
-from agent.tool_executor import _ToolCallRef, _execute_tool_call_cached  # noqa: E402
+from agent.tool_executor import _ToolCallRef, _execute_tool_call_cached
 
 
 class _FakeClock:
