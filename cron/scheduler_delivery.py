@@ -176,13 +176,6 @@ def _target_mirror_eligible(
     return False
 
 
-def _inchannel_seed_allowed(*, is_dm: bool, user_id: Optional[str]) -> bool:
-    """Whether the flat in_channel seed may run. Group keys are user-isolated
-    (``…:group:<chat_id>:<user_id>``): seeding without a real user_id creates an orphan session no
-    reply resolves to — worse than no seed. DM keys omit user_id, so DMs are always seedable."""
-    return bool(is_dm or user_id)
-
-
 def _redact_cron_payload(text: str, what: str) -> str:
     """Fail-closed secret redaction for anything a cron job emits outward.
 
@@ -287,11 +280,11 @@ def _open_continuable_cron_thread(job: dict, adapter, chat_id: str, loop) -> Opt
 def _seed_cron_session(
     job: dict, adapter, platform_name: str, chat_id: str, text: str, *, thread_id: Optional[str],
     chat_type: str, user_id: Optional[str], user_name: Optional[str] = None,
-    chat_name: Optional[str], scope_id: Optional[str], discord_keys_on_thread: bool = False,
+    chat_name: Optional[str], scope_id: Optional[str], discord_keys_on_thread: bool = False, keep_existing: bool = False,
 ) -> bool:
     """Create the session row (so the mirror has a target) and mirror the brief as a USER turn.
-    The seeded key must equal the reply's ``build_session_key``: chat_type, user_id, thread_id and
-    scope_id (Slack team id) are all part of it, so callers pass exactly what the reply carries."""
+    The seeded key must equal the reply's ``build_session_key`` (chat_type, user_id, thread_id, Slack
+    scope_id). ``keep_existing`` only appends to a conversation already there: idle or stopped, it stays so."""
     from gateway.config import Platform
     from gateway.session import SessionSource
     from gateway.mirror import mirror_to_session
@@ -315,10 +308,11 @@ def _seed_cron_session(
                 chat_type=chat_type,
                 user_id=user_id, user_name=user_name, thread_id=thread_id,
                 scope_id=str(scope_id) if scope_id else None)
-            # Create the row and pass its exact id to the mirror — origin-heuristic rediscovery
-            # bails on populated chats.
-            _entry = session_store.get_or_create_session(dest_source)
-            seeded_session_id = getattr(_entry, "session_id", None)
+            # Pass the row's exact id to the mirror: origin-heuristic rediscovery bails on populated chats.
+            if keep_existing:
+                seeded_session_id = session_store.peek_session_id(session_store._generate_session_key(dest_source))
+            seeded_session_id = seeded_session_id or session_store.get_or_create_session(
+                dest_source, touch_activity=not keep_existing).session_id
     return mirror_to_session(
         platform_name, str(chat_id), _cron_mirror_message(job, text),
         source_label="cron", thread_id=thread_id, user_id=user_id, role="user",
@@ -328,7 +322,8 @@ def _seed_cron_session(
 
 def _seed_cron_thread_session(
     job: dict, adapter, platform_name: str, chat_id: str, thread_id: str, mirror_text: str,
-    chat_name: Optional[str] = None, is_dm: bool = False, scope_id: Optional[str] = None, user_id: str = "system:cron",
+    chat_name: Optional[str] = None, is_dm: bool = False, scope_id: Optional[str] = None,
+    user_id: str = "system:cron", keep_existing: bool = False,
 ) -> bool:
     """Seed the freshly-opened cron thread's session with the brief (never raises), else the
     user's in-thread reply resolves to a transcript without it. Threads are participant-shared
@@ -344,8 +339,8 @@ def _seed_cron_thread_session(
             job, adapter, platform_name, chat_id, text,
             thread_id=str(thread_id),
             chat_type="dm" if is_dm else _THREAD_REPLY_CHAT_TYPE.get(platform_name.lower(), "thread"),
-            user_id=user_id, user_name="Cron", chat_name=chat_name, scope_id=scope_id,
-            discord_keys_on_thread=True)
+            user_id=user_id, user_name="Cron" if user_id == "system:cron" else None, chat_name=chat_name,
+            scope_id=scope_id, discord_keys_on_thread=True, keep_existing=keep_existing)
         if ok:
             logger.info(
                 "Job '%s': opened continuable thread %s on %s:%s and seeded the brief",
@@ -1505,7 +1500,7 @@ def _seed_live_delivery_sessions(t: _TargetDelivery, delivered_message_id) -> No
     Thread seeding is deferred here so open-succeeds/deliver-fails never seeds an unseen brief."""
     job = t.job
     origin = t.origin
-    seed_kwargs = dict(
+    seed_kwargs: dict[str, Any] = dict(
         chat_name=origin.get("chat_name"), is_dm=t.is_dm_target, scope_id=origin.get("scope_id"))
     thread_seeded = False
     inchannel_seeded = False
@@ -1516,7 +1511,7 @@ def _seed_live_delivery_sessions(t: _TargetDelivery, delivered_message_id) -> No
         thread_seeded = True
     # in_channel: CREATE + seed the flat session (the mirror only APPENDS to an existing one). Same
     # `inchannel_continuable` gate as the flatten in _deliver_result (must not drift). Origin
-    # seed without mirror opt-in; others only via _inchannel_seed_allowed (user-less seed = orphan).
+    # seed without mirror opt-in; others only via inchannel_seed_allowed (user-less seed = orphan).
     if t.in_channel_surface and t.inchannel_continuable and not thread_seeded:
         inchannel_seeded = _seed_cron_channel_session(
             job, t.runtime_adapter, t.platform_name, t.chat_id, t.mirror_text,
@@ -1533,7 +1528,6 @@ def _seed_live_delivery_sessions(t: _TargetDelivery, delivered_message_id) -> No
                 job, t.runtime_adapter, t.platform_name, t.chat_id, str(delivered_message_id),
                 t.mirror_text, **seed_kwargs)
     elif t.mirror_this_target and t.thread_id and not t.in_channel_surface and not thread_seeded:
-        # Named topic: the mirror only APPENDS, so one with no session yet would lose the brief (#157965).
         named = _origin.named_thread_seed_kwargs(t, seed_kwargs)
         thread_seeded = named is not None and _seed_cron_thread_session(
             job, t.runtime_adapter, t.platform_name, t.chat_id, str(t.thread_id), t.mirror_text, **named)
@@ -1701,9 +1695,9 @@ def _prepare_target_delivery(
 
     # in_channel gate shared by thread-flatten and flat seed — they MUST match or brief and
     # session land in different places. Origin qualifies unconditionally; others only when the
-    # seed can create a resolvable session (_inchannel_seed_allowed).
-    inchannel_continuable = origin_target or (
-        mirror_this_target and _inchannel_seed_allowed(is_dm=is_dm_target, user_id=origin_user_id))
+    # seed can create a resolvable session (_origin.inchannel_seed_allowed).
+    inchannel_continuable = origin_target or (mirror_this_target and _origin.inchannel_seed_allowed(
+        is_dm=is_dm_target and _origin.flat_dm_seedable(origin, chat_id), user_id=origin_user_id))
 
     # Plugin platform names create dynamic members via Platform._missing_().
     try:
