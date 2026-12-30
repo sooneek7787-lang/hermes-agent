@@ -3,6 +3,7 @@ from __future__ import annotations
 
 import asyncio
 import dataclasses
+import json
 import logging
 import queue
 import re
@@ -178,6 +179,17 @@ def publish_worker_tool_event(authority, session_id, generation, frame) -> bool:
         publish_api_tool_progress(authority, session_id, generation, "tool.completed", name, None, None,
                                   is_error=frame["is_error"], result=result, tool_call_id=call_id)
     return True
+
+
+def tool_log_line(ts: str, tool_name: str, preview: str | None) -> str:
+    """One ``tool_progress: log`` line: ``<ts>  <tool>: "<preview>"``.
+
+    The preview is JSON-encoded so an embedded ``"`` (a nested shell command, a Windows
+    path) cannot break the log's column structure, and a tool that has no preview (no
+    ``prepare_tool_preview`` branch: skill_manage, todo, memory) gets no dangling ``:``.
+    """
+    line = f"{ts}  {tool_name}"
+    return f"{line}: {json.dumps(preview, ensure_ascii=False)}" if preview else line
 
 
 class GatewayTurnProgressMixin:

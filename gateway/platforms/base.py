@@ -1333,6 +1333,15 @@ def media_tags(text: str) -> list[tuple[tuple[int, int], str]]:
     return tags + [((match.start(), end), path) for match, path, end in _extensionless_media_matches(masked)]
 
 
+def remove_media_tags(text: str, spans: list[tuple[int, int]]) -> str:
+    """Delete the tags at ``spans`` (from ``media_tags``) and, with them, a terminal ``<|eos|>``
+    sentinel, which is a control token and never user content."""
+    start = _terminal_sentinel_start(text)
+    if spans and start >= 0:
+        spans = [*spans, (start, len(text.rstrip()))]
+    return _delete_spans(text, spans)
+
+
 _FENCED_CODE_RE = re.compile(r'```[^\n]*\n.*?```', re.DOTALL)
 _INLINE_CODE_RE = re.compile(r'`[^`\n]+`')
 
