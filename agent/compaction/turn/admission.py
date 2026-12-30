@@ -247,28 +247,14 @@ def session_stamp(agent: Any) -> tuple[Any, int]:
     return agent.session_id, int(vars(agent).get("_session_reset_epoch", 0) or 0)
 
 
-# The agent attributes ``agent_init`` installs from ``compression:`` that the turn decision reads.
-_CONFIG_FIELDS = (
-    "compression_enabled", "compression_checkpoint_required", "max_compression_attempts",
-    "compression_idle_compact_after_seconds", "codex_app_server_auto_compaction",
-)
-
-
 def compaction_config(agent: Any) -> CompactionConfig:
     """The agent's compaction flags as a ``CompactionConfig``: each value ``agent_init`` installed, else the
     config's own default (a host built without ``agent_init``). A value the config refuses keeps its default,
-    so one bad flag never takes the others with it. Read live: a config reload or a test flips the attribute."""
-    from agent.compaction.config import CompactionConfig
+    so one bad flag never takes the others with it. Read live: a config reload or a test flips the attribute.
+    Delegates to the shared typed reader so every reader agrees on every write."""
+    from agent.compaction.host_views import assemble_compaction_config
 
-    config = CompactionConfig()
-    state = vars(agent)
-    for name in _CONFIG_FIELDS:
-        if name in state:
-            try:
-                config = config.replace(**{name: state[name]})
-            except (TypeError, ValueError):
-                logger.debug("compaction flag %s=%r refused; keeping the default", name, state[name])
-    return config
+    return assemble_compaction_config(agent)
 
 
 # -- the engine's reading (the session adapter) ----------------------------------------------------------------
