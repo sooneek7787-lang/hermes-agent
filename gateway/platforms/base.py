@@ -1323,6 +1323,16 @@ def _real_media_tag_spans(masked: str) -> list:
     return spans
 
 
+def media_tags(text: str) -> list[tuple[tuple[int, int], str]]:
+    """``((start, end), path)`` of each deliverable MEDIA tag in ``text``, located on a masked copy: known-extension
+    tags unconditionally, extension-less / unknown ones only if validate_media_delivery_path accepts."""
+    masked = _mask_media_scan_text(text)
+    tags = [(m.span(), _normalize_media_tag_path(m.group("path"))) for m in _media_tag_matches(masked)]
+    # Never expanduser a NUL path: it raises, and the caller must still see it to drop its tag.
+    tags = [(span, path if "\x00" in path else os.path.expanduser(path)) for span, path in tags]
+    return tags + [((match.start(), end), path) for match, path, end in _extensionless_media_matches(masked)]
+
+
 _FENCED_CODE_RE = re.compile(r'```[^\n]*\n.*?```', re.DOTALL)
 _INLINE_CODE_RE = re.compile(r'`[^`\n]+`')
 

@@ -26,10 +26,19 @@ _LIST_CAP = 12  # /agents shows at most this many rows per section
 # A ``/bg`` run's task -> (its run id, the session key of the chat that started it).
 _BG_RUNS: WeakKeyDictionary[asyncio.Task, tuple[str, str]] = WeakKeyDictionary()
 
+# An async job -> the session key of the chat that started it; an entry goes away with its task.
+_JOB_CHATS: WeakKeyDictionary[asyncio.Task, str] = WeakKeyDictionary()
+
+
+def record_job(task: asyncio.Task, session_key: str) -> None:
+    """Remember which chat started the async job *task*, so that chat's ``/agents`` counts it."""
+    _JOB_CHATS[task] = session_key
+
 
 def record_bg_run(task: asyncio.Task, run_id: str, session_key: str) -> None:
     """Remember which chat started the ``/bg`` run *task*: nothing else links the two."""
     _BG_RUNS[task] = (run_id, session_key)
+    record_job(task, session_key)
 
 
 @dataclass(frozen=True)

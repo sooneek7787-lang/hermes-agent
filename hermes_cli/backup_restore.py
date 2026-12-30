@@ -730,6 +730,17 @@ def restore_refusal(root: Path, parts: tuple[str, ...]) -> Optional[str]:
     return None
 
 
+
+def _secure_restored_file(target: Path) -> None:
+    """Tighten a restored secret file to 0600. The sent-message index gets the mode and owner the gateway's own
+    writes give it; a file of that name outside a state folder is not the index."""
+    from gateway.rich_sent_store import INDEX_FILENAME, claim_index_mode
+    if target.name != INDEX_FILENAME:
+        os.chmod(target, 0o600)
+    elif target.parent.name == "state":
+        os.chmod(target, claim_index_mode(str(target)))
+
+
 def _default_new_file_mode() -> Optional[int]:
     """Return the mode ``open(path, "wb")`` gives a file it has to create.
 

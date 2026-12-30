@@ -1051,6 +1051,13 @@ def is_retired_object(obj: Any) -> bool:
     return is_hosted_object(obj) and type(obj).__hermes_plugin_host_ref__.retired()
 
 
+def let_go_of_object(obj: Any) -> None:
+    """Hermes is done with *obj*: from now on it does not keep its load, and that load's services, past an
+    unload. Until then a reply still being written can go out through it."""
+    if is_hosted_object(obj):
+        type(obj).__hermes_plugin_host_ref__.let_go()
+
+
 def _run_on_gateway_loop(coro: Any) -> Any:
     """A facade coroutine (``platform_actions``) uses adapters bound to the gateway's event loop, so
     it runs there when a gateway is up; otherwise on a private loop. Always called off-loop (a
