@@ -15,18 +15,25 @@ and TUI build for one compaction carry only part of these slots. For the few slo
 role below (``PendingEngineNoticeSlot`` ...) and its reader answer the slot's default when a host lacks it,
 instead of a probe at every call site.
 
-Importing this module loads only the standard library.
+Importing this module loads only the standard library (and the stdlib-only ``agent.compaction.config`` and
+``agent.compaction.host_views``).
 """
 
 from __future__ import annotations
 
 from typing import Any, Protocol, runtime_checkable
 
+from agent.compaction.config import CompactionConfig
+from agent.compaction.host_views import assemble_compaction_config
+from agent.compaction.turn_state import CompactionTurnState
+from agent.compaction.turn_state_access import turn_state_of
+
 __all__ = [
-    "CompactionHostDefaults", "CompressionReportSlot", "CompressionTimeoutMirror", "CompressorHost",
-    "EngineSessionDbSlot", "PendingEngineNoticeSlot", "ToolSchemaHost", "compression_report",
-    "compression_timeout_mirror", "context_engine_of", "engine_session_db", "pending_engine_notice",
-    "tool_schemas",
+    "AttemptInPlaceSlot", "AttemptRecordedSlot", "CompactionHostDefaults", "CompactionInPlaceSlot",
+    "CompressionReportSlot", "CompressionTimeoutMirror", "CompressorHost", "EngineSessionDbSlot",
+    "PendingEngineNoticeSlot", "ToolSchemaHost", "attempt_in_place", "attempt_recorded", "compacted_in_place",
+    "compression_report", "compression_timeout_mirror", "context_engine_of", "engine_session_db",
+    "pending_engine_notice", "tool_schemas",
 ]
 
 
@@ -72,6 +79,43 @@ class CompressorHost(Protocol):
     (``_compress_context``) without one."""
 
     context_compressor: Any
+
+
+@runtime_checkable
+class AttemptRecordedSlot(Protocol):
+    """A host whose compaction facade has recorded (or the turn start cleared) an attempt this turn."""
+
+    _last_compression_attempt_recorded: bool
+
+
+@runtime_checkable
+class AttemptInPlaceSlot(Protocol):
+    """A host carrying the last attempt's boundary: True in place, False rotated, None aborted."""
+
+    _last_compression_attempt_in_place: bool | None
+
+
+@runtime_checkable
+class CompactionInPlaceSlot(Protocol):
+    """A host carrying the whole-turn "compacted in place" flag."""
+
+    _last_compaction_in_place: bool
+
+
+def attempt_recorded(host: object) -> bool:
+    """Whether a compaction attempt ran on ``host`` since its turn began; False for a host that never recorded one."""
+    return isinstance(host, AttemptRecordedSlot) and bool(host._last_compression_attempt_recorded)
+
+
+def attempt_in_place(host: object) -> bool | None:
+    """The last attempt's boundary (True in place, False rotated); None when aborted or never recorded."""
+    value = host._last_compression_attempt_in_place if isinstance(host, AttemptInPlaceSlot) else None
+    return value if isinstance(value, bool) else None
+
+
+def compacted_in_place(host: object) -> bool:
+    """Whether ``host``'s turn compacted in place; False for a host that never compacted."""
+    return isinstance(host, CompactionInPlaceSlot) and bool(host._last_compaction_in_place)
 
 
 def context_engine_of(host: object) -> Any:
