@@ -1069,6 +1069,9 @@ class ContextCompressor(
     # Structural no-op (nothing eligible) is not an ineffective attempt: defer retries instead of striking.
     _STRUCTURAL_NO_OP_BACKOFF_SECONDS = 300.0
 
+    def set_output_reservation(self, max_tokens: Any) -> None:  # a route change; the next update_model() applies it
+        self.max_tokens = self._coerce_max_tokens(max_tokens)
+
     @staticmethod
     def _coerce_max_tokens(value: Any) -> int | None:
         """Normalize max_tokens to a positive int, or None for "no reservation"."""
