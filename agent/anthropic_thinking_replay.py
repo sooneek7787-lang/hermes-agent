@@ -80,12 +80,16 @@ def rejected_thinking_fingerprints(session_db: Any, session_id: Any, *, persiste
 
 
 def session_rejected_thinking(holder: Any, session_db: Any, session_id: Any, *, persistence: Any = None) -> set[str]:
-    """``holder``'s in-memory fingerprints for ``session_id``, else the persisted ones. The in-memory
-    set is authoritative: it outlives a failed or disabled persist."""
+    """``holder``'s fingerprints for ``session_id``: the persisted ones merged into its in-memory set. The merge
+    keeps local entries whose persist failed, and picks up what another live client on the same session stored
+    (a compaction there commits in place, so the id never changes), so a later write-back carries the other
+    client's entries instead of erasing them. Merged into the cached set itself, which the compressor shares."""
+    persisted = rejected_thinking_fingerprints(session_db, session_id, persistence=persistence)
     cached = getattr(holder, "_anthropic_rejected_thinking", None)
     if isinstance(cached, tuple) and cached[0] == session_id:
+        cached[1].update(persisted)
         return cached[1]
-    return rejected_thinking_fingerprints(session_db, session_id, persistence=persistence)
+    return persisted
 
 
 def _bind(agent: Any, session_id: Any, rejected: set[str]) -> None:
