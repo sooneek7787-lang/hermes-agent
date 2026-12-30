@@ -590,6 +590,17 @@ DEFAULT_CONFIG: dict[str, Any] = {
         # A prune only commits when it reclaims at least this many tokens, then waits for a
         # trigger-sized runway to regrow before rearming. 0 = no minimum-savings gate.
         "proactive_prune_min_reclaim_tokens": 4096,
+        # wave_budget: context-occupancy monitor at kanban worker wave ticks (sysplan gap #4).
+        # Tiers: offload (deterministic tool-result prune) at offload_threshold; the micro tier
+        # degrades to offload since micro-compaction was retired upstream (4d3abd9fac6) —
+        # compressor._micro_compact no longer exists. Full compression defers at 0.75.
+        # Kanban-scoped by the worker's HERMES_KANBAN_WORKSPACE env, so enabled=True does not
+        # touch gateway DM or CLI turns. Per-tick telemetry: <workspace>/wave_budget/telemetry.jsonl.
+        "wave_budget": {
+            "enabled": True,
+            "offload_threshold": 0.55,
+            "micro_threshold": 0.65,
+        },
         # Gateway session-hygiene force-compress threshold, by message count.
         "hygiene_hard_message_limit": 5000,
         # Max seconds the gateway waits for pre-agent hygiene compression WITHOUT forward progress.

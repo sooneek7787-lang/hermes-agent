@@ -373,6 +373,59 @@ def test_a_hosted_memory_provider_can_call_its_notice_callback(tmp_path, monkeyp
         host.shutdown()
 
 
+DROP_PLUGIN = '''
+from agent.memory_provider import MemoryProvider
+
+class DropProbe(MemoryProvider):
+    @property
+    def name(self):
+        return "dropprobe"
+
+    @property
+    def description(self):
+        return "drop contract probe"
+
+    def is_available(self):
+        return True
+
+    def initialize(self, session_id, **kw):
+        pass
+
+    def get_tool_schemas(self):
+        return []
+
+    def whoami(self):
+        import os
+        return os.getpid()
+
+def register(ctx):
+    ctx.register_memory_provider(DropProbe())
+'''
+
+
+def test_drop_stopped_releases_the_hosted_objects_of_a_stopped_plugin(tmp_path, monkeypatch):
+    """A plugin's last load ending is what stops it: the objects it captured in the host must not keep
+    answering. A sandbox or a chat transport outlives an unload; a provider does not."""
+    from plugins.memory import load_memory_provider
+
+    _home_with_plugins(tmp_path, monkeypatch, {"dropprobe": DROP_PLUGIN})
+    manager = plugins_mod.get_plugin_manager()
+    host = manager._plugin_host()
+    try:
+        provider = load_memory_provider("dropprobe")
+        assert provider is not None
+        assert provider.whoami() == host.pid != os.getpid()
+        # Loaded only in the host: the manager never saw it, so it is stopped.
+        assert not any("dropprobe" in key for key in manager._plugins)
+
+        manager._drop_stopped_hosted_objects()
+
+        with pytest.raises(LookupError):
+            provider.whoami()
+    finally:
+        host.shutdown()
+
+
 @pytest.mark.platforms("any")
 def test_a_dead_receiver_releases_its_host_callable_and_an_async_one_still_fires(tmp_path, monkeypatch):
     """A host-side callable is held weakly: once its receiver is collected the ref reads released

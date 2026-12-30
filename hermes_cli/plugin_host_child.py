@@ -755,6 +755,22 @@ class HostRuntime:
                     self.instance_modules.pop(path, None)
         return {"errors": errors}
 
+    def op_drop_stopped(self, params: dict[str, Any]) -> None:
+        """The parent names the plugin keys that are stopped: loaded once, not loaded now. Their
+        captured objects must not keep answering. A sandbox, whose command may still run, and a
+        chat transport, which is about to be disconnected, stay usable."""
+        stopped = set(params.get("plugin_keys") or ())
+        if not stopped:
+            return
+        with self._lock:
+            for ref, owner in list(self.owners.items()):
+                if owner not in stopped:
+                    continue
+                base = _provider_base(self.refs[ref])
+                if base is not None and base.__name__ in {"HostSandbox", "PlatformAdapter"}:
+                    continue
+                del self.refs[ref], self.owners[ref]
+
     def op_shutdown(self, _params: dict[str, Any]) -> None:
         for plugin_key in list(self.unload_callbacks):
             self.op_unload({"plugin_key": plugin_key})
@@ -768,6 +784,7 @@ _HANDLERS: dict[str, Callable[[HostRuntime, dict[str, Any]], Any]] = {
     "invoke": HostRuntime.op_invoke,
     "obj_invoke": HostRuntime.op_obj_invoke, "obj_getattr": HostRuntime.op_obj_getattr,
     "obj_setattr": HostRuntime.op_obj_setattr, "unload": HostRuntime.op_unload,
+    "drop_stopped": HostRuntime.op_drop_stopped,
     "release": HostRuntime.op_release, "config_schema": HostRuntime.op_config_schema,
     "shutdown": HostRuntime.op_shutdown,
 }

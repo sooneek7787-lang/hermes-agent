@@ -578,6 +578,16 @@ class PluginHost:
         for error in errors:
             logger.warning("Plugin '%s' on_unload callback failed in the plugin host: %s", plugin_key, error)
 
+    def drop_stopped(self) -> None:
+        """After a sweep, or the unload of one plugin: the plugins that are not loaded now were stopped.
+        The host keeps no per-load record of its own — the child's owner table is the record."""
+        channel = self._channel
+        if channel is None or channel.closed_reason is not None:
+            return
+        stopped = [key for key in self._contexts if key not in self._manager._plugins]
+        if stopped:
+            channel.call("drop_stopped", {"plugin_keys": stopped})
+
     # -- parent -> host -----------------------------------------------------------------------------
     def _call(self, method: str, params: dict[str, Any], *, generation: Optional[int] = None,
               timeout: Optional[float] = None, returns: Any = None,

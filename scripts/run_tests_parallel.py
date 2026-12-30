@@ -114,7 +114,15 @@ def _runner_scratch_root() -> str:
         root = os.path.join(tempfile.gettempdir(), name)
     else:
         root = f"/var/tmp/{name}"  # no-tmp: ok — /var/tmp is disk-backed by FHS, never tmpfs
-    os.makedirs(root, exist_ok=True)
+    try:
+        os.makedirs(root, exist_ok=True)
+        probe = tempfile.mkdtemp(prefix="probe-", dir=root)  # a writable root must accept entries
+        os.rmdir(probe)
+    except OSError:
+        # Sandbox fallback: /var/tmp read-only (bwrap allowlist) or EPERM on a
+        # foreign root — use the resolved temp dir (TMPDIR) instead.
+        root = os.path.join(tempfile.gettempdir(), name)
+        os.makedirs(root, exist_ok=True)
     return root
 
 

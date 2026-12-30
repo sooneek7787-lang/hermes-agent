@@ -1491,14 +1491,18 @@ def route_change_offload(
     ``compacted`` so the next iteration stands down."""
     from agent.prompt_cache_clock import _display_route, cache_window
 
+    from agent.compaction.host_views import prompt_cache_event
+    from agent.compaction.turn_state_access import turn_state_of
+
     window = cache_window(agent)
     if window is None or window.reason != "route_changed" or not agent.compression_enabled:
         return RouteOffloadVerdict("fallthrough", messages)
-    seen = (getattr(agent, "_prompt_cache_clock", None), _display_route(agent))
-    previous = getattr(agent, "_route_offload_checked", None)
+    state = turn_state_of(agent)
+    seen = (prompt_cache_event(agent), _display_route(agent))
+    previous = state.route_offload_checked
     if previous is not None and previous[0] is seen[0] and previous[1] == seen[1]:
         return RouteOffloadVerdict("fallthrough", messages)
-    agent._route_offload_checked = seen
+    state.route_offload_checked = seen
     from agent import turn_context as _tc
     from agent.compaction.turn.preflight_flow import _proactive_tool_result_prune
 

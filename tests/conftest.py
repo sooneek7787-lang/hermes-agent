@@ -1231,7 +1231,15 @@ def _pytest_disk_temp_root(native: Path) -> Path:
         root = Path("/var/tmp/hermes-pytest")  # no-tmp: ok — /var/tmp is disk-backed by FHS, never tmpfs
     else:
         root = native.parent / "hermes-pytest"
-    root.mkdir(parents=True, exist_ok=True)
+    try:
+        root.mkdir(parents=True, exist_ok=True)
+        probe = Path(tempfile.mkdtemp(prefix="probe-", dir=root))  # a writable root must accept entries
+        probe.rmdir()
+    except OSError:
+        # Sandbox fallback: /var/tmp read-only (bwrap allowlist) or EPERM on a foreign
+        # root — use the resolved temp dir (TMPDIR), still not dot-prefixed.
+        root = Path(tempfile.gettempdir()) / "hermes-pytest"
+        root.mkdir(parents=True, exist_ok=True)
     prune_idle_entries(root, 24, frozenset())
     return root
 

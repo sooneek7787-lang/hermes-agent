@@ -322,6 +322,18 @@ def _store_rewrite_on_tail(agent, messages, raw, final) -> None:
     tail["content"] = final
 
 
+def _wave_budget_after_turn(agent, messages, task_id, logger) -> None:
+    """Wave-budget tick on the same persist seam (sysplan gap #4): the kanban worker's
+    context-occupancy monitor, after the micro pass and before ``_persist_session``.
+    Kanban-scoped by the worker process's ``HERMES_KANBAN_WORKSPACE`` env; never raises
+    into the finalizer (the monitor is an optimization, not a correctness path)."""
+    try:
+        from agent.wave_budget import wave_budget_after_turn
+        wave_budget_after_turn(agent, messages, task_id, logger)
+    except Exception as _wb_err:
+        logger.debug("Wave budget tick failed: %s", _wb_err)
+
+
 def _log_turn_exit(agent, messages, final_response, api_call_count, _turn_exit_reason, interrupted, logger) -> None:
     """Always INFO so agent.log captures WHY every turn ended; WARNING when the last
     message is a tool result (the "just stops" scenario)."""
@@ -765,6 +777,11 @@ def finalize_turn(
             final_response, _, _ = apply_llm_output_transform(agent, final_response, turn_id=turn_id, logger=logger)
             _store_rewrite_on_tail(agent, messages, _raw, final_response)
         _close_transcript_tail(agent, messages, final_response, interrupted, _recovered_from_stream)
+        # Wave-budget tick (sysplan gap #4) on the persist seam: after the tail close,
+        # BEFORE _persist_session, so a committed splice is durable. Kanban-scoped by
+        # the worker's HERMES_KANBAN_WORKSPACE env; never raises into the finalizer.
+        if not interrupted and not failed and not vetoed:
+            _wave_budget_after_turn(agent, messages, effective_task_id, logger)
         # A closing save that fails for another reason (a full disk after a lock) must show that cause's steps.
         explained = _turn_exit_reason == "session_persistence_failed" and bool(final_response)
         cause = agent._last_persistence_error_cause if explained else None
