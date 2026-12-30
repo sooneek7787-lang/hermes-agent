@@ -402,12 +402,13 @@ def _build_child_agent(
     # Plugins see one conversation per delegation tree.
     from agent.prompt_cache_scope import conversation_id, sibling_cache_scope
     child._inherited_conversation_id = conversation_id(parent_agent)
-    # Hooks see the child's turns as the messaging user behind the spawning turn (the gateway rebuilds
-    # the parent per sender, so this is that turn's sender, pinned at spawn). Attribution only: the
-    # child gets no gateway identity of its own (_user_id stays unset), so routing, session rows and
-    # memory scope are unchanged.
-    child._inherited_sender_id = (
-        getattr(parent_agent, "_user_id", None) or getattr(parent_agent, "_inherited_sender_id", None) or "")
+    # Hooks name the messaging user who asked for this child, pinned here. The parent agent knows that only when
+    # its own turn spawns; a caller reusing a parent outside a turn (/review) passes ``sender_id``. Attribution
+    # only: ``_user_id`` stays unset, so routing, session rows and memory scope are unchanged.
+    from agent.turn_context import hook_sender_id  # health: allow PLC0415 -- the turn loop reaches this module through its tools
+    sender = hook_sender_id(parent_agent) if sender_id is None else sender_id
+    # Another profile's plugins never see this profile's user, nor do that child's own children.
+    child._inherited_sender_id = "" if leaves_profile(profile_home) else sender
     child._delegate_context = context  # rides the first user turn, not the system prompt
     child._inherited_cache_scope = sibling_cache_scope(parent_agent)
     child._subagent_id, child._parent_subagent_id = subagent_id, parent_subagent_id
@@ -450,7 +451,7 @@ def _build_child_agent(
             "subagent_start", parent_session_id=parent_sid,
             parent_turn_id=getattr(parent_agent, "_current_turn_id", "") or "", parent_subagent_id=parent_subagent_id,
             child_session_id=getattr(child, "session_id", None), child_subagent_id=subagent_id,
-            child_role=effective_role, child_goal=goal, sender_id=child._inherited_sender_id,
+            child_role=effective_role, child_goal=goal, sender_id=sender,
         )
     return child
 

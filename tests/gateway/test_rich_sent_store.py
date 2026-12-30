@@ -1,6 +1,8 @@
 """The sent-message index holds message text, so only the gateway's account may read it."""
 import os
 import stat
+import zipfile
+from argparse import Namespace
 
 import pytest
 

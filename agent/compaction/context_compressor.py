@@ -11,7 +11,7 @@ import re
 import sys
 import time
 from dataclasses import dataclass
-from typing import Any, Callable, Dict, List, Optional, Sequence, Tuple
+from typing import Any, Callable, Dict, List, Mapping, Optional, Sequence, Tuple
 
 from agent.image_eviction_policy import outbound_image_retire_count, outbound_retired_image_ids
 from agent.audio_eviction_policy import AUDIO_PART_TYPES, audio_part_context_tokens, strip_stale_audio_and_video
@@ -492,12 +492,20 @@ class ContextCompressor(
         self.last_real_prompt_tokens = self.last_compression_rough_tokens = 0
         self.awaiting_real_usage_after_compression = self._provider_omits_usage = False
 
+    def forget_transcript_summary(self) -> None:
+        """Drop the cached previous summary and its user-turn provenance so the next pass re-reads both from
+        the transcript's handoff. Called at a session reset and after every in-place commit: another writer
+        may compact the same session before this compressor's next pass, and a cached copy would win over
+        that newer handoff (``_scan_window_handoffs`` only reads the transcript when the cache is empty)."""
+        # A handoff may carry role="user" only for alternation, so role alone can't prove a human turn existed.
+        self._previous_summary = self._summary_has_user_turn = None
+
     def _reset_session_compaction_state(self) -> None:
         """Shared per-session reset for /new, /reset and session end."""
         if self._compaction_session is not None:
             self._compaction_session.reset()
-        # A handoff may carry role="user" only for alternation, so role alone can't prove a human turn existed.
-        self._previous_summary = self._summary_has_user_turn = self._last_summary_error = None
+        self.forget_transcript_summary()
+        self._last_summary_error = None
         self._last_aux_model_failure_error = self._last_aux_model_failure_model = None
         # The model the aux lane actually resolved for the most recent summary call (an ``auto`` route
         # may differ from ``summary_model``/``model``). Recorded so a failed auto-resolved model is
@@ -540,7 +548,8 @@ class ContextCompressor(
     def bind_session_state(self, session_db: Any = None, session_id: str = "", *, persistence: Any = None) -> None:
         """Bind the current session row so durable cooldowns can round-trip. ``persistence`` is the storage
         interface handle beside ``session_db``; binding the same store again without one keeps its handle."""
-        if (session_id or "") != self._session_id:
+        same_session = (session_id or "") == self._session_id
+        if not same_session:
             self._save_prepared_summary()
         if persistence is None and session_db is not None and session_db is self._session_db:
             persistence = self._persistence
@@ -607,6 +616,7 @@ class ContextCompressor(
         previous_ineffective_count = self._ineffective_compression_count
         previous_overload_aborts = self._consecutive_overload_aborts
         previous_probe_at = self._fallback_probe_at
+        previous_compression_count = self.compression_count
         if boundary_reason == "compression" and old_session_id:
             # Parent row carries the streak/strike state across the rotation.
             def _parent(method: str, label: str, current: int) -> int:
@@ -623,6 +633,9 @@ class ContextCompressor(
             previous_overload_aborts = _parent(
                 "get_compression_overload_streak", "compression parent overload streak", previous_overload_aborts,
             )
+            previous_compression_count = max(previous_compression_count, _parent(
+                "get_compression_count", "compression parent count", previous_compression_count,
+            ))
         self.bind_session_state(session_db, session_id, persistence=persistence)
         if boundary_reason == "compression":
             # Rotation creates a fresh child row first; carry the streak until boundary bookkeeping persists it.
@@ -637,6 +650,10 @@ class ContextCompressor(
             if self._consecutive_overload_aborts != previous_overload_aborts:
                 self._consecutive_overload_aborts = previous_overload_aborts
                 self._persist_consecutive_overload_aborts()
+            # The rotated child continues the parent's compaction count (#146153).
+            if previous_compression_count > self.compression_count:
+                self.compression_count = previous_compression_count
+                self.sync_durable_compression_count()
 
     def _load_proactive_prune_rearm_tokens(self) -> None:
         """Restore the cache-boundary runway and the cold-prune credit for a resumed durable session."""
@@ -953,6 +970,48 @@ class ContextCompressor(
         self.summary_target_ratio = max(0.10, min(summary_target_ratio, 0.80))
         self._threshold_tokens = self._tail_token_budget = None
 
+    def apply_config(
+        self, *, threshold_percent: float = 0.50, model_thresholds: Mapping[str, float] | None = None,
+        threshold_tokens_cap: Any = None, summary_target_ratio: float = 0.20, protect_last_n: int = 20,
+        min_tail_user_messages: int = 1, proactive_prune_tokens: int = 0,
+        proactive_prune_min_result_chars: int = 8000, proactive_prune_min_reclaim_tokens: int = 4096,
+        tail_mode: str = "lean",
+    ) -> None:
+        """Install the config-derived knobs, normalised as construction does; ``__init__`` calls this too.
+
+        The defaults are the constructor's, so an omitted keyword restores what a fresh compressor would
+        hold: a live config edit that removed a key gets the construction value without reading
+        ``__init__``'s signature. The model, route, window and session state are left alone; the cached
+        trigger and tail budget are dropped so the next read re-derives them from the new percent and cap.
+        """
+        # "lean" = small clamped tail + verbatim-user summary section; "legacy" = 0.20*window tail.
+        self.tail_mode = tail_mode if tail_mode in ("legacy", "lean") else "lean"
+        # Per-model overrides (longest substring match wins); floor applied on top.
+        self.model_thresholds = dict(model_thresholds or {})
+        # Raw config value, before override/floor; fallback when switching to a model with no override.
+        self._config_threshold_percent = threshold_percent
+        self._base_threshold_percent = resolve_model_threshold(
+            self.model, self.model_thresholds, threshold_percent, self.provider)
+        self._configured_threshold_percent = self._base_threshold_percent
+        # The raise-only small-context floor needs the window; before it resolves, the base percent stands
+        # (_resolve_context_length applies the floor on first resolution).
+        resolved = self._resolved_context_length
+        self.threshold_percent = (self._base_threshold_percent if resolved is None
+                                  else self._effective_threshold_percent(resolved, self._base_threshold_percent))
+        # Effective trigger = min(ratio threshold, cap); re-applied in update_model().
+        self.threshold_tokens_cap = self._coerce_threshold_tokens_cap(threshold_tokens_cap)
+        self.protect_last_n = protect_last_n
+        # Proactive prune runs independently of the full-compression trigger. 0 = disabled.
+        self.proactive_prune_tokens = int(proactive_prune_tokens or 0)
+        # Floor at 200 chars: below that a summary can exceed what it replaces and pass 2 re-summarizes
+        # its own output every turn. Configured 0 keeps the 8000 default via `or`.
+        self.proactive_prune_min_result_chars = max(_PRUNE_MIN_CHARS, int(proactive_prune_min_result_chars or 8000))
+        # Every commit breaks the prompt-cache prefix; require a meaningful reclaim batch so fires are episodic.
+        self.proactive_prune_min_reclaim_tokens = max(0, int(proactive_prune_min_reclaim_tokens or 0))
+        self.min_tail_user_messages = min_tail_user_messages
+        self.summary_target_ratio = max(0.10, min(summary_target_ratio, 0.80))
+        self._threshold_tokens = self._tail_token_budget = None
+
     def update_model(
         self, model: str, context_length: int, base_url: str = "", api_key: Any = "", provider: str = "",
         api_mode: str = "", max_tokens: int | None = None,
@@ -1061,7 +1120,7 @@ class ContextCompressor(
         summary_target_ratio: float = 0.20, quiet_mode: bool = False, summary_model_override: str | None = None,
         base_url: str = "", api_key: str = "", config_context_length: int | None = None, provider: str = "",
         api_mode: str = "", abort_on_summary_failure: bool = False, max_tokens: int | None = None,
-        model_thresholds: dict[str, float] | None = None, threshold_tokens_cap: Any = None,
+        model_thresholds: Mapping[str, float] | None = None, threshold_tokens_cap: Any = None,
         proactive_prune_tokens: int = 0, proactive_prune_min_result_chars: int = 8000,
         proactive_prune_min_reclaim_tokens: int = 4096, min_tail_user_messages: int = 1, tail_mode: str = "lean",
         custom_providers: list | None = None,
@@ -1238,7 +1297,7 @@ class ContextCompressor(
         tokens = prompt_tokens if prompt_tokens is not None else self.last_prompt_tokens
         if tokens < self.threshold_tokens:
             return False, None
-        self._refill_watch.note_over_threshold(tokens, self.threshold_tokens)
+        self._refill_watch.note_over_threshold(tokens, self.threshold_tokens, self.context_length)
         if self._automatic_compression_blocked(ignore_cooldown=ignore_cooldown):
             # The reason is read after the verdict; a latch that lapsed in between (a backoff expiring now)
             # names no reason, and no latch blocks any more. Admit instead of reporting an unrecognised

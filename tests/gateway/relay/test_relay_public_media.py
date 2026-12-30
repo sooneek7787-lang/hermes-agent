@@ -7,6 +7,7 @@ proxy that answers for the public hosts itself.
 from __future__ import annotations
 
 import http.server
+import os
 import socket
 import threading
 from contextlib import asynccontextmanager, contextmanager
@@ -15,13 +16,16 @@ from types import SimpleNamespace
 
 import pytest
 
-from gateway.config import Platform
+from gateway.config import GatewayConfig, Platform, PlatformConfig
 from gateway.platforms.event import MessageEvent
+from gateway.profile_routing import ProfileRoute
+from gateway.relay.adapter import RelayAdapter
 from gateway.relay.adapter_inbound_media import localize_inbound_media
 from gateway.relay.descriptor import CapabilityDescriptor
 from gateway.relay.media import MediaAddressRefused, RelayMediaClient
 from gateway.run import GatewayRunner
 from gateway.session import SessionSource
+from hermes_cli.config_backend import ConfigBackendUnavailable
 from hermes_constants import reset_hermes_home_override, set_hermes_home_override
 from utils import url_safety
 
@@ -80,6 +84,21 @@ def _client() -> RelayMediaClient:
 async def test_an_internal_address_is_never_asked(internal):
     assert await _client().download(f"http://127.0.0.1:{internal.server_port}/x.png") is None
     assert internal.seen == []
+
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize("allowed", [True, False])
+async def test_the_opt_out_is_the_callers_own_profile(internal, tmp_path, allowed):
+    """``security.allow_private_urls`` is read on the download's worker thread, in the caller's scope."""
+    (tmp_path / "config.yaml").write_text(f"security:\n  allow_private_urls: {str(allowed).lower()}\n")
+    token = set_hermes_home_override(str(tmp_path))
+    try:
+        path = await _client().download(f"http://127.0.0.1:{internal.server_port}/x.png")
+    finally:
+        reset_hermes_home_override(token)
+    assert bool(path) is allowed and len(internal.seen) == int(allowed)
+    if path:
+        Path(path).unlink()
 
 
 @pytest.mark.asyncio
@@ -301,6 +320,53 @@ async def test_an_unexpected_error_costs_only_its_own_attachment(proxy, monkeypa
     event = await _localized("http://bad.example/?sig=s3cret", str(tmp_path), "http://cdn.example/a.png", client=client)
     assert (event.media_urls, event.text) == (["http://cdn.example/a.png"], f"look\n{NOTE}\n{NOTE}")
     assert "RuntimeError" in caplog.text and "s3cret" not in caplog.text
+
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize("name, value", [
+    ("ALL_PROXY", "socks4://user:hunter2@127.0.0.1:1"),
+    ("ALL_PROXY", "http://user:hunter2@127.0.0.1:port"),
+    ("HTTPS_PROXY", "socks4://user:hunter2@127.0.0.1:1"),
+    ("NO_PROXY", "bücher.de"),
+    ("NO_PROXY", "other.example:*"),
+    ("NO_PROXY", "http://xn--a"),
+    ("NO_PROXY", "https://xn--zz.example"),
+])
+async def test_a_proxy_setting_for_other_downloads_does_not_stop_this_one(proxy, monkeypatch, caplog, name, value):
+    caplog.set_level("DEBUG")
+    monkeypatch.setenv(name, value)
+    path = await _client().download("http://cdn.example/a.png")
+    assert path and [seen for seen, _headers in proxy.seen] == ["http://cdn.example/a.png"]
+    Path(path).unlink()
+    assert "hunter2" not in caplog.text
+
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize("env, fetched", [
+    ({"ALL_PROXY": "socks4://127.0.0.1:1"}, True),  # urllib ignores ALL_PROXY
+    ({"HTTP_PROXY": "socks4://127.0.0.1:1", "NO_PROXY": "127.0.0.1"}, True),
+    ({"HTTP_PROXY": "socks4://127.0.0.1:1"}, False),  # its own proxy: failing beats going around it
+], ids=["all", "excluded", "own"])
+async def test_an_unusable_proxy_is_only_passed_by_where_it_does_not_apply(internal, monkeypatch, env, fetched):
+    monkeypatch.setattr(url_safety, "_global_allow_private_urls", lambda: True)
+    for name, value in env.items():
+        monkeypatch.setenv(name, value)
+    path = await _client().download(f"http://127.0.0.1:{internal.server_port}/x.png")
+    assert bool(path) is fetched and len(internal.seen) == int(fetched)
+    if path:
+        Path(path).unlink()
+
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize("host", ["bücher.example", "xn--bcher-kva.example"])
+async def test_a_unicode_name_can_be_excluded_from_the_proxy(internal, proxy, monkeypatch, host):
+    monkeypatch.setattr(url_safety, "_global_allow_private_urls", lambda: True)
+    monkeypatch.setattr(url_safety, "_getaddrinfo", lambda _host, port=None: [
+        (socket.AF_INET, socket.SOCK_STREAM, 6, "", ("127.0.0.1", port or 0))])
+    monkeypatch.setenv("NO_PROXY", "bücher.example")
+    path = await _client().download(f"http://{host}:{internal.server_port}/x.png")
+    assert path and len(internal.seen) == 1 and proxy.seen == []
+    Path(path).unlink()
 
 
 @pytest.fixture

@@ -510,6 +510,7 @@ class TestRevoke:
         revoke_done = threading.Event()
         revoke_result = []
         real_load = dashboard._load_json_for_update
+        started = []
 
         def revoke_in_other_process():
             revoke_result.append(cli.revoke("telegram", "carol"))

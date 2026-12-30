@@ -31,6 +31,7 @@ from gateway.platforms._shared import (
     get_scoped_secret as _get_scoped_secret, seed_extra_from_env as _seed_extra_from_env, send_error
 )
 
+from .attachment_notes import undelivered_attachment_note
 from .cards import card_spec_to_cards_v2, format_message as _format_message
 
 
@@ -1097,7 +1098,7 @@ class GoogleChatAdapter(BasePlatformAdapter):
                 local_path, mime = await self._download_attachment(att)
             except Exception as exc:
                 logger.error("[GoogleChat] attachment download failed: %s", _exc_text(exc), exc_info=not _proxy_error(exc))
-                continue
+                local_path = None
             if not local_path:
                 # Never a silent drop: the agent would answer as if no file had been sent.
                 undelivered.append(undelivered_attachment_note(att))

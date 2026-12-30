@@ -244,7 +244,8 @@ class DeliveryObligationVerbs:
                         claimed.append(ClaimedObligation(
                             obligation_id=oid, session_key=session_key, platform=platform, chat_id=chat_id,
                             thread_id=thread_id, content=content, profile=adapter_profile or "default",
-                            attempts=attempts, adopted=True, not_before=not_before))
+                            attempts=attempts, adopted=True, not_before=not_before,
+                            held_since=created_at if peer_wait else None))
                     continue
                 # Every claim starts a send, so the row leaves 'pending'/'failed' for 'attempting' in the same CAS; a
                 # claimed flood row also drops its stale refusal.

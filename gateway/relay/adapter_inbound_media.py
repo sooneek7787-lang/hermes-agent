@@ -4,6 +4,8 @@ import logging
 from typing import Optional
 
 from gateway.platforms.base_media_flags import pad_inline_flags
+from gateway.profile_routing import ProfileRouteRejected
+from hermes_cli.config_backend import ConfigBackendUnavailable
 
 logger = logging.getLogger(__name__)
 

@@ -480,7 +480,8 @@ class PairingStore:
 
     def _approve_user(self, platform: str, user_id: str, user_name: str = "", approved: Optional[dict] = None) -> None:
         """Add a user to the approved list. Must be called under self._locked()."""
-        approved = self._load_json_for_update(self._approved_path(platform))
+        if approved is None:
+            approved = self._load_json_for_update(self._approved_path(platform))
         normalized_user_id = _normalize_user_id(platform, user_id)
         for approved_user_id in _matching_ids(platform, approved, normalized_user_id):
             del approved[approved_user_id]
@@ -532,7 +533,7 @@ class PairingStore:
     def _finish_approval(self, platform: str, pending: dict, matched_key: str, matched_entry: dict) -> dict:
         """Remove a pending request and approve its user. Must hold self._locked()."""
         # Prove the approved store is rewritable BEFORE consuming the one-time code.
-        self._load_json_for_update(self._approved_path(platform))
+        approved = self._load_json_for_update(self._approved_path(platform))
         del pending[matched_key]
         self._save_json(self._pending_path(platform), pending)
         # A successful approval proves legitimacy, so the persisted brute-force streak

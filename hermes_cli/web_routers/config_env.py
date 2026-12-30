@@ -1160,21 +1160,32 @@ _KEY_REJECTED_MESSAGES = {
 
 
 @router.post("/api/providers/custom-endpoints/validate")
-async def validate_custom_endpoint(body: CustomEndpointUpdate):
-    """Probe a custom endpoint by calling its OpenAI-compatible /models URL."""
+async def validate_custom_endpoint(body: CustomEndpointUpdate, profile: Optional[str] = None):
+    """Probe a custom endpoint by calling its OpenAI-compatible /models URL.
+
+    A blank key field on a saved endpoint (``api_key`` omitted, ``id`` set) probes with the key
+    on file in *profile*; an explicit ``""`` probes keyless."""
     base_url = (body.base_url or "").strip().rstrip("/")
     if not base_url:
         return {"ok": False, "reachable": True, "message": "Enter an endpoint URL first.", "models": []}
 
+    api_key = body.api_key.strip() if body.api_key is not None else ""
+    key_source = "typed" if api_key else "none"
+    endpoint_id = (body.id or "").strip()
+    if body.api_key is None and endpoint_id:
+        api_key, key_source = await config_scoped_to_thread(
+            profile, lambda: _resolve_saved_custom_endpoint_key(endpoint_id, base_url)
+        )
+
     headers = {"Accept": "application/json"}
-    if body.api_key and body.api_key.strip():
-        headers["Authorization"] = f"Bearer {body.api_key.strip()}"
+    if api_key:
+        headers["Authorization"] = f"Bearer {api_key}"
 
     resolved, resp = await _probe_openai_compatible_models(base_url, headers)
     if resp is None:
         return {"ok": False, "reachable": False, "message": f"Could not reach {base_url}/models.", "models": []}
     if resp.status_code in (401, 403):
-        return {"ok": False, "reachable": True, "message": "The endpoint rejected the API key.", "models": []}
+        return {"ok": False, "reachable": True, "message": _KEY_REJECTED_MESSAGES[key_source], "models": []}
     if not resp.is_success:
         return {"ok": False, "reachable": True, "message": f"Endpoint returned HTTP {resp.status_code}.", "models": []}
     # ``models`` stays the bare id list older clients read; ``model_details`` keeps the
@@ -1231,7 +1242,28 @@ def _no_models_probe_message(resp: Any, base_url: str) -> str:
             "Start a model on that endpoint and try again.")
 
 
-async def _probe_openai_compatible_models(base_url: str, headers: Optional[dict]) -> tuple[str, Any]:
+def _probe_response_rank(resp: Any) -> int:
+    """Rank ``/models`` probe candidates so a real catalog or auth rejection
+    beats an SPA catch-all HTML page or 404 (ties keep the first candidate)."""
+    if resp.is_success:
+        if _parse_model_entries(resp):
+            return 5
+        try:
+            payload = resp.json()
+        except (ValueError, TypeError):
+            payload = None
+        if isinstance(payload, (dict, list)):
+            return 4
+        return 1
+    if resp.status_code in (401, 403):
+        return 3
+    if resp.status_code == 404:
+        return 0
+    return 2
+
+
+async def _probe_openai_compatible_models(base_url: str, headers: Optional[dict], *,
+                                          connectivity: bool = False) -> tuple[str, Any]:
     """GET ``{base}/models``, then ``{base}/v1/models`` (or the ``/v1``-stripped variant) when the
     first does not return a usable model list. Returns ``(resolved_base_url, response)`` — the base
     that served the model list is what the caller must PERSIST: the runtime appends
@@ -1243,6 +1275,7 @@ async def _probe_openai_compatible_models(base_url: str, headers: Optional[dict]
     base = base_url.rstrip("/")
     alternate = base[:-3].rstrip("/") if base.lower().endswith("/v1") else base + "/v1"
     resolved, resp = base, None
+    best_rank = -1
     async with _endpoint_probe_client(base, 8.0) as client:
         for candidate in (base, alternate):
             try:
@@ -1338,7 +1371,7 @@ async def validate_provider_credential(body: EnvVarUpdate, request: Request):
     if key == "OPENAI_BASE_URL":
         api_key = (body.api_key or "").strip()
         headers = {"Authorization": f"Bearer {api_key}"} if api_key else None
-        resolved, resp = await _probe_openai_compatible_models(value, headers)
+        resolved, resp = await _probe_openai_compatible_models(value, headers, connectivity=True)
         url = resolved + "/models"
         if resp is None:
             return {"ok": False, "reachable": False, "message": f"Could not reach {url}."}

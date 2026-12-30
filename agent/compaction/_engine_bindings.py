@@ -69,14 +69,17 @@ def _notify_context_engine_compression_complete(agent: Any, *, new_session_id: s
         relay_runtime.SESSION_COORDINATOR.notify_session_compacted(
             profile_key=relay_runtime.current_profile_key(), session_id=new_session_id, old_session_id=old_session_id
         )
-    callback = getattr(agent.context_compressor, "on_session_start", None)
+    from agent.context_engine import ContextEngine
+
+    engine = agent.context_compressor
+    # An engine may opt out of the session hook by setting it to None.
+    callback = engine.on_session_start if isinstance(engine, ContextEngine) else None
     if not callable(callback):
         return False
     try:
         callback(
             new_session_id, boundary_reason="compression", old_session_id=old_session_id,
-            platform=getattr(agent, "platform", None) or "cli",
-            conversation_id=getattr(agent, "_gateway_session_key", None),
+            platform=agent.platform or "cli", conversation_id=agent._gateway_session_key,
         )
         return True
     except Exception:
@@ -95,8 +98,9 @@ def _queue_context_engine_compression_notification(agent: Any, *, new_session_id
     # ``CompactionHostDefaults``).
     if isinstance(pending_engine_notice(agent), DeferredEngineNotice):
         raise RuntimeError("a compression notification is already pending")
-    setattr(agent, PENDING_CONTEXT_ENGINE_NOTIFICATION, DeferredEngineNotice(agent, lambda: _facade()._notify_context_engine_compression_complete(
-        agent, new_session_id=new_session_id, old_session_id=old_session_id)))
+    agent._pending_context_engine_compression_notification = DeferredEngineNotice(
+        agent, lambda: _facade()._notify_context_engine_compression_complete(
+            agent, new_session_id=new_session_id, old_session_id=old_session_id))
 
 
 def finalize_context_engine_compression_notification(agent: Any, *, committed: bool) -> bool:

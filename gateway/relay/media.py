@@ -18,6 +18,7 @@ import email.message
 import email.utils
 import functools
 import http.client
+import ipaddress
 import json
 import logging
 import mimetypes
@@ -35,6 +36,7 @@ from gateway.platforms.event import clean_attachment_filename
 from gateway.relay.auth import make_upgrade_token
 from hermes_cli.config_backend import ConfigBackendUnavailable
 from hermes_cli.urllib_security import open_credentialed_url, require_tls_or_loopback
+from utils import normalize_proxy_url, sanitize_no_proxy_entries
 from utils.url_safety import (
     SSRFConnectionBlocked, UrlVerdict, check_url, create_ssrf_safe_client, redirect_target_from_response)
 
@@ -95,6 +97,46 @@ def _refuse_unsafe_redirect(response: Any, *, public_only: bool = False) -> None
         _require_public(target, public_only=public_only)
 
 
+def _environment_proxy_mounts() -> dict[str, Any]:
+    """The mounts httpx builds from the proxy environment, for the spellings it refuses too
+    (``socks://``, ``NO_PROXY=[::1]``). ``normalize_proxy_env_vars`` would rewrite them for the whole
+    process, and urllib, which fetches the re-hosts, needs the brackets to exclude an IPv6 connector.
+
+    httpx refuses to build a client over one value it cannot use; here such a value costs only the
+    downloads it applies to."""
+    import httpx
+
+    def unusable(_request: Any) -> Any:
+        raise httpx.ProxyError("the proxy configured for this scheme is not one httpx can use")
+
+    proxies = urllib.request.getproxies()
+    excluded = [entry.strip() for entry in sanitize_no_proxy_entries(proxies.get("no")).split(",")]
+    if "*" in excluded:
+        return {}
+    mounts: dict[str, Any] = {}
+    for scheme in ("http", "https", "all"):
+        if proxy := normalize_proxy_url(proxies.get(scheme)):
+            try:
+                mounts[f"{scheme}://"] = httpx.HTTPTransport(proxy=proxy)
+            except (ValueError, httpx.InvalidURL):
+                # Never the value: it can carry a password.
+                logger.debug("relay media: the %s proxy setting is not one httpx can use", scheme)
+                if scheme != "all":  # ALL_PROXY is ignored, as urllib does; the others must not become a direct dial
+                    mounts[f"{scheme}://"] = httpx.MockTransport(unusable)
+    for entry in filter(None, excluded):
+        try:
+            ipaddress.ip_network(entry, strict=False)
+            host = f"[{entry}]" if ":" in entry else entry
+        except ValueError:  # httpx takes ``bücher.de``, not ``*bücher.de``
+            host = entry if entry.lower() == "localhost" or not entry.isascii() else f"*{entry}"
+        pattern = entry if "://" in entry else f"all://{host}"
+        # ``x.example:*`` excludes nothing, as in urllib. The host is decoded only when read: ``http://xn--a``.
+        with contextlib.suppress(httpx.InvalidURL, UnicodeError):
+            _ = httpx.URL(pattern).host
+            mounts[pattern] = None
+    return mounts
+
+
 class _PublicReply:
     """The part of urllib's reply the download reads (``headers``, ``read(n)``) over an httpx stream."""
 
@@ -129,6 +171,7 @@ def _open_public_url(
     _require_public(url, public_only=public_only)
     check_redirect = functools.partial(_refuse_unsafe_redirect, public_only=public_only)
     try:
+        # An explicit transport keeps httpx from reading the proxy environment itself.
         with create_ssrf_safe_client(
             public_only=public_only, timeout=timeout, follow_redirects=True, event_hooks={"response": [check_redirect]},
             transport=httpx.HTTPTransport(), mounts=_environment_proxy_mounts(),

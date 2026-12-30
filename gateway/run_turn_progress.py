@@ -37,6 +37,16 @@ def _latest_only(ctx) -> bool:
     return getattr(ctx, "progress_grouping", None) == "latest"
 
 
+class _ToolAction(str):
+    """A ``latest`` queue entry that the next tool action replaces. Hints and thinking text stay plain strings."""
+
+
+def _unshown_lines(st, lines: list, *, actions: bool) -> list:
+    """``latest``: the text among *lines* that no message shows yet, and its tool action only with *actions*."""
+    shown = (st.shown or (None, ""))[1]
+    return [line for line in lines if (actions if isinstance(line, _ToolAction) else line not in shown)]
+
+
 def _append_progress_repeat_count(message: str, occurrences: int) -> str:
     """Put a repeat counter after a closing code fence on its own line: ```` ``` (×N) ```` is not a
     valid closing fence, so Telegram/Markdown renderers would leave the block open."""
@@ -443,7 +453,7 @@ class GatewayTurnProgressMixin:
             if native:
                 sc.on_tool_progress(msg, replace=True)
             else:
-                ctx.progress_queue.put(msg)
+                ctx.progress_queue.put(_ToolAction(msg))
             return
         if msg == ctx.last_progress_msg[0]:
             ctx.repeat_count[0] += 1
@@ -491,8 +501,9 @@ class GatewayTurnProgressMixin:
                       "complete": t("gateway.progress.task_status_complete"),
                       "error": t("gateway.progress.task_status_error")}
             tasks = self.visible_tasks()
-            if self.latest_only:  # the newest action, without its preview
-                tasks = [{**task, "title": task["title"].partition(" - ")[0]} for task in tasks[-1:]]
+            if self.latest_only:  # the newest running action (else the newest), without its preview
+                running = [task for task in tasks if task["status"] == "in_progress"] or tasks
+                tasks = [{**task, "title": task["title"].partition(" - ")[0]} for task in running[-1:]]
             lines = [t("gateway.progress.task_line", title=task["title"], status=labels.get(task["status"], task["status"]))
                      for task in tasks]
             return t("gateway.progress.task_card_title") + "\n" + "\n".join(lines)
@@ -911,8 +922,8 @@ class GatewayTurnProgressMixin:
                 return base_msg
             st.progress_lines[-1] = _append_progress_repeat_count(base_msg, count + 1)
             return st.progress_lines[-1]
-        if _latest_only(self._ctx):  # ty: ignore[missing-attribute]
-            st.progress_lines.clear()
+        if isinstance(raw, _ToolAction):
+            st.progress_lines = [line for line in st.progress_lines if not isinstance(line, _ToolAction)]
         st.progress_lines.append(raw)
         return raw
 
@@ -1029,13 +1040,17 @@ class GatewayTurnProgressMixin:
                 return False
             st.can_edit = False
             if _latest_only(ctx):
-                return True
+                return await self._progress_send_or_edit(st, msg)
             result = await self._send_progress_text(st, msg)
             if not self._settle_partial_progress(st, result, []):
                 _settle_progress_send(st, result)
             return True
-        if not st.can_edit and _latest_only(ctx):
-            return True
+        if not st.can_edit and _latest_only(ctx):  # without edits only text that is not a tool action goes out
+            st.progress_lines = _unshown_lines(st, st.progress_lines, actions=False)
+            msg = self._progress_text(st.progress_lines)
+            if not msg:
+                st.flood_pending = False
+                return True
         # First tool: send all accumulated text as a new message; editing unsupported: just this line.
         result = await self._send_progress_text(st, "\n".join(st.progress_lines) if st.can_edit else msg)
         if self._settle_partial_progress(st, result, []):
