@@ -13,6 +13,7 @@ import os
 import shlex
 import shutil
 import sqlite3
+import stat
 import sys
 import tempfile
 import zipfile
@@ -32,7 +33,6 @@ drop_stale_root_modules()
 
 from agent.redact_approval_display import sanitize_command_for_display
 from hermes_cli.archive_safe import normalize_archive_parts
-from hermes_cli.backup_members import restored_file_mode, sandbox_location
 from hermes_cli.home_data_layout import external_lands_on_proxy_token
 from hermes_cli.import_record import protected_destination
 from hermes_constants import get_default_hermes_root, get_hermes_home, profile_name_for_home
@@ -50,9 +50,6 @@ logger = logging.getLogger(__name__)
 # The database files the storage backend owns, by the names they keep in backups and snapshots: each profile's
 # state.db and the root shared-state.db. Their copies, checks and restores go through the store admin.
 _STORE_FILE_NAMES = frozenset({"state.db", "shared-state.db"})
-
-# Under a home's ``cache/``: the full tool outputs its state.db points at by path.
-SAVED_TOOL_RESULTS = frozenset({"spillover", "pruned"})
 
 
 def _is_store_file(path: Path) -> bool:
@@ -275,12 +272,6 @@ def _restore_db_pages(src: Path, dst: Path) -> bool:
 
     dst_conn: Optional[sqlite3.Connection] = None
     try:
-        if dst.exists():
-            dst.stat().st_mode & 0o770
-        else:
-            # SQLite would create it with the umask's mode, and an interrupted restore would leave it that way.
-            # The resolved path: O_EXCL refuses a link, and SQLite creates the file a dangling link names.
-            os.close(os.open(os.path.realpath(dst), os.O_CREAT | os.O_EXCL | os.O_WRONLY, 0o600))
         dst_conn = connect_tracked(str(dst), tracking_path=dst)
         try:
             # Force a WAL checkpoint so the backup starts from a clean
@@ -695,30 +686,6 @@ def external_restore_roots(has_external: bool) -> ExternalRestoreRoots:
     return ExternalRestoreRoots(home, frozenset(roots), get_hermes_home(), frozenset(names))
 
 
-def result_home(parts: tuple[str, ...]) -> tuple[str, ...] | None:
-    """The home (as archive parts, ``()`` for the root) a saved tool result belongs to; None for any other member."""
-    start = 2 if parts and parts[0] == "profiles" else 0
-    home = parts[start:]
-    if len(home) >= 3 and home[0] == "cache" and home[1] in SAVED_TOOL_RESULTS:
-        return parts[:start]
-    return None
-
-
-class ResultRestore:
-    """Publish databases before saved results. A retained state.db must never receive another home's outputs."""
-
-    def __init__(self, root: Path):
-        self.root = root
-        self.restored: set[Path] = set()
-
-    def keep_existing(self, parts: tuple[str, ...]) -> bool:
-        home = result_home(parts)
-        if home is None:
-            return False
-        db = self.root.joinpath(*home, "state.db")
-        return db not in self.restored and db.exists()
-
-
 def _default_new_file_mode() -> Optional[int]:
     """Return the mode ``open(path, "wb")`` gives a file it has to create.
 
@@ -838,7 +805,26 @@ def _restored_file_metadata(
     # ``preserve_file_mode`` returns None when the target does not exist (or
     # cannot be stat'd), in which case the umask-derived create-mode applies —
     # the same shape as ``atomic_yaml_write``'s ``create_mode`` fallback.
-    return preserve_file_owner(target), restored_file_mode(preserve_file_mode(target), new_file_mode, archive_mode)
+    mode = preserve_file_mode(target)
+    owner = preserve_file_owner(target)
+    if mode is None:
+        if new_file_mode is None:
+            return owner, None
+        # A fresh home would otherwise lose +x on every script (systemd units
+        # then fail 203/EXEC).  Only the execute bits come from the archive,
+        # and only where the umask lets the matching read bit through; never
+        # setuid/setgid/sticky, for the reason below.
+        return owner, new_file_mode | (archive_mode & 0o111 & (new_file_mode >> 2))
+    # Deliberately NOT a faithful mode copy: setuid/setgid are dropped.
+    # ``preserve_file_mode`` returns ``stat.S_IMODE``, i.e. all twelve
+    # bits, and the content replacing this file comes from the archive.
+    # Carrying the elevated bits across would let archive-controlled bytes
+    # take over an existing setuid/setgid file, so ``hermes import`` would
+    # hand whoever produced the zip the identity that file runs as.  Nothing
+    # constrains that to Hermes' own state either: the ``_external/`` branch
+    # of ``run_import`` publishes members under ``$HOME`` (provider paths).  The
+    # sticky bit is kept — it is inert on a regular file.
+    return owner, mode & ~(stat.S_ISUID | stat.S_ISGID)
 
 
 def _apply_restored_file_metadata(path: Path, owner: Optional[tuple[int, int]], mode: Optional[int]) -> None:
@@ -910,13 +896,14 @@ def _print_replaced_data_warnings(
 
 
 def _secure_restored_file(target: Path) -> None:
-    """Tighten a restored secret file to 0600. The sent-message index gets the mode and owner the gateway's own
-    writes give it; a file of that name outside a ``state`` folder is not the index."""
-    from gateway.rich_sent_store import INDEX_FILENAME, claim_index_mode
+    """Tighten a restored secret file to 0600. The sent-message index gets the mode and, from a root import, the
+    owner the gateway's own writes give it; a file of that name outside a ``state`` folder is not the index."""
+    from gateway.rich_sent_store import INDEX_FILENAME, hand_index_to_gateway_account, index_mode
     if target.name != INDEX_FILENAME:
         os.chmod(target, 0o600)
     elif target.parent.name == "state":
-        os.chmod(target, claim_index_mode(str(target)))
+        hand_index_to_gateway_account(str(target))
+        os.chmod(target, index_mode(target.parent))
 
 
 def _import_db_member(
