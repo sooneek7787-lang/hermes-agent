@@ -20,7 +20,6 @@ from agent.error_classifier import FailoverReason, classify_api_error
 from agent.transports import codex_websocket
 
 DROP, HANG = "drop", "hang"
-PARTIAL = {"type": "response.output_text.delta", "delta": "half an ans", "item_id": "m", "output_index": 0}
 USER = {"type": "message", "role": "user", "content": "read a.txt"}
 CALL = {"type": "function_call", "call_id": "call_1", "name": "read_file", "arguments": "{}"}
 RESULT = {"type": "function_call_output", "call_id": "call_1", "output": "END"}
@@ -51,7 +50,7 @@ class CodexServer(socketserver.ThreadingTCPServer):
         super().__init__(("127.0.0.1", 0), None)
         self.replies = list(replies)  # one per WebSocket request; DROP / HANG as the last element
         self.connections, self.frames, self.posts = [], [], []  # handshake headers, (connection, frame), bodies
-        self.hung_up = threading.Event()
+        self.hanging, self.hung_up = threading.Event(), threading.Event()
         threading.Thread(target=self.serve_forever, kwargs={"poll_interval": 0.05}, daemon=True).start()
 
     def finish_request(self, request, client_address):
@@ -71,7 +70,8 @@ class CodexServer(socketserver.ThreadingTCPServer):
                     if event == DROP:
                         return conn.socket.shutdown(socket.SHUT_RDWR)
                     if event == HANG:
-                        break  # the socket stays open and silent
+                        self.hanging.set()
+                        break
                     conn.send(json.dumps(event))
         except ConnectionClosed:
             pass
@@ -130,10 +130,9 @@ def test_only_a_provable_extension_is_sent_as_new_items(serve):
     ask(USER, REASONING, CALL, RESULT)
     follow_up = {**USER, "content": "and again"}
     ask(USER, REASONING, CALL, RESULT, {**message("done"), "phase": "commentary"}, follow_up)  # the answer was altered
-    ask({**USER, "content": "read b.txt"}, REASONING, CALL, RESULT, {**message("done"), "phase": "commentary"},
-        follow_up, message("again"), follow_up)  # an earlier item was rewritten
+    ask({**USER, "content": "read b.txt"}, message("again"), follow_up)  # history was rewritten
     sent = [(frame.get("previous_response_id"), len(frame["input"])) for _, frame in server.frames]
-    assert sent == [(None, 1), ("r1", 1), (None, 6), (None, 8)]
+    assert sent == [(None, 1), ("r1", 1), (None, 6), (None, 3)]
     assert server.frames[1][1]["input"] == [RESULT]
     assert len(server.connections) == 1 and not server.posts
 
@@ -152,9 +151,7 @@ def test_a_changed_field_resends_everything_and_a_changed_credential_reconnects(
 
 def test_a_drop_before_any_output_is_answered_over_http_once_and_the_second_ends_the_socket(serve):
     created = answer("lost")[:2]
-    # A refused field comes without ``code``/``param`` on the socket; error recovery needs HTTP's wording.
-    vague = {"type": "error", "status": 400, "error": {"type": "invalid_request_error", "code": None, "message": "bad"}}
-    server, _, ask = serve(answer("r1", CALL), [*created, DROP], [vague])
+    server, _, ask = serve(answer("r1", CALL), [*created, DROP], [DROP])
     ask(USER)
     history = (USER, CALL, RESULT)
     assert ask(*history).output[0].content[0].text == "over http"
@@ -166,7 +163,8 @@ def test_a_drop_before_any_output_is_answered_over_http_once_and_the_second_ends
 
 
 def test_a_drop_after_output_started_is_retried_like_a_dropped_http_stream(serve):
-    server, agent, ask = serve([*answer("lost")[:2], PARTIAL, DROP], answer("r2", message("whole answer")))
+    partial = {"type": "response.output_text.delta", "delta": "half an ans", "item_id": "m", "output_index": 0}
+    server, agent, ask = serve([*answer("lost")[:2], partial, DROP], answer("r2", message("whole answer")))
     shown = []
     agent.stream_delta_callback = shown.append
     assert ask(USER).output[0].content[0].text == "whole answer"
@@ -175,10 +173,8 @@ def test_a_drop_after_output_started_is_retried_like_a_dropped_http_stream(serve
 
 
 def test_an_interrupt_ends_a_blocked_read_and_the_next_request_reconnects(serve):
-    server, agent, ask = serve([*answer("slow")[:2], PARTIAL, HANG], answer("r2", message("fresh")))
-    shown = threading.Event()  # the read after this text is the one that blocks
-    agent.stream_delta_callback = lambda text: shown.set()
-    threading.Thread(target=lambda: shown.wait(30) and agent.interrupt("stop"), daemon=True).start()
+    server, agent, ask = serve([*answer("slow")[:2], HANG], answer("r2", message("fresh")))
+    threading.Thread(target=lambda: server.hanging.wait(30) and agent.interrupt("stop"), daemon=True).start()
     started = time.monotonic()
     with pytest.raises(InterruptedError):
         ask(USER)

@@ -14,7 +14,6 @@ import json
 import logging
 import threading
 import time
-import weakref
 from types import SimpleNamespace
 from typing import Any, NamedTuple, Optional
 
@@ -49,7 +48,7 @@ _CONNECTION_ERRORS = frozenset({"previous_response_not_found", "websocket_connec
 
 
 class _SocketDropped(Exception):
-    """The server answered with an error that HTTP must answer instead."""
+    """The server answered with an error that only concerns this connection."""
 
 
 class _Sent(NamedTuple):
@@ -197,6 +196,9 @@ class CodexSocket:
             _shutdown_socket(conn.socket)
             return 1
 
+    def __del__(self) -> None:  # an agent dropped without close()
+        self.close()
+
 
 class _SocketStream:
     """One request's events. A failure before the first model output replays the request once over HTTP."""
@@ -207,9 +209,7 @@ class _SocketStream:
         self._link, self._kwargs, self._body = link, kwargs, body
         timeout = kwargs.get("timeout") or client.timeout
         self._read_timeout = timeout.read if isinstance(timeout, httpx.Timeout) else timeout
-        self._conn: Any = None
-        self._http: Any = None  # the SDK stream that took over
-        self._first: Optional[dict[str, Any]] = None
+        self._conn = self._first = self._http = None
         self._output_started = self._done = False
         self._response = httpx.Response(200, request=httpx.Request("POST", key[0]))
 
@@ -274,15 +274,11 @@ class _SocketStream:
 
     def _raise_error(self, event: dict[str, Any]) -> None:
         """Raise what the SDK raises for the same error over HTTP: a status error, else its stream error."""
-        error: dict[str, Any] = event.get("error") or {}
-        code, status = error.get("code") or event.get("code"), event.get("status") or event.get("status_code")
-        if code in _CONNECTION_ERRORS:
-            raise _SocketDropped(code)
-        if status == 400 and code is None and not self._output_started:
-            # The socket words a rejected field differently and leaves out ``code`` and ``param``, which error
-            # recovery reads; nothing ran, so HTTP repeats the refusal in its own form.
-            raise _SocketDropped(f"request refused without an error code: {error.get('message')}")
+        error = event.get("error") if isinstance(event.get("error"), dict) else {}
+        if (error.get("code") or event.get("code")) in _CONNECTION_ERRORS:
+            raise _SocketDropped(error.get("code") or event.get("code"))
         self._link.release(self)
+        status = event.get("status") or event.get("status_code")
         if isinstance(status, int) and status >= 400 and not self._output_started:
             headers = {str(k): str(v) for k, v in (event.get("headers") or {}).items()}
             body = {k: v for k, v in event.items() if k not in ("type", "status", "status_code", "headers")}
@@ -331,7 +327,7 @@ def _handshake_key(agent: Any, client: Any, extra_headers: dict[str, Any]) -> Op
 
 
 def _socket_stream(agent: Any, client: Any, kwargs: dict[str, Any]) -> Optional[_SocketStream]:
-    if (not isinstance(client, OpenAI) or agent.provider != "openai-codex" or kwargs.get("extra_query")
+    if (agent.provider != "openai-codex" or not isinstance(client, OpenAI) or kwargs.get("extra_query")
             or not codex_agent_flag("codex_websocket")):
         return None
     key = _handshake_key(agent, client, kwargs.get("extra_headers") or {})
@@ -342,10 +338,7 @@ def _socket_stream(agent: Any, client: Any, kwargs: dict[str, Any]) -> Optional[
         json.dumps(body, ensure_ascii=False).encode()
     except (TypeError, ValueError):  # not wire data, or text the HTTP path rejects before sending
         return None
-    link = vars(agent).get("_codex_socket")
-    if link is None:
-        link = agent._codex_socket = CodexSocket()
-        weakref.finalize(agent, link.close).atexit = False  # an agent dropped without close()
+    link = vars(agent).setdefault("_codex_socket", CodexSocket())
     stream = _SocketStream(link, client, kwargs, body, key)
     return stream if link.claim(stream) else None
 
