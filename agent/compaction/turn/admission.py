@@ -248,13 +248,13 @@ def session_stamp(agent: Any) -> tuple[Any, int]:
 
 
 def compaction_config(agent: Any) -> CompactionConfig:
-    """The agent's compaction flags as a ``CompactionConfig``: each value ``agent_init`` installed, else the
-    config's own default (a host built without ``agent_init``). A value the config refuses keeps its default,
-    so one bad flag never takes the others with it. Read live: a config reload or a test flips the attribute.
-    Delegates to the shared typed reader so every reader agrees on every write."""
-    from agent.compaction.host_views import assemble_compaction_config
+    """The agent's compaction flags as a ``CompactionConfig`` (``host_views.compaction_config_of``, the one
+    reader): each value ``agent_init`` installed, else the config's own default (a host built without
+    ``agent_init``). A value the config refuses keeps its default, so one bad flag never takes the others
+    with it. Read live: a config reload or a test flips the attribute."""
+    from agent.compaction.host_views import compaction_config_of
 
-    return assemble_compaction_config(agent)
+    return compaction_config_of(agent)
 
 
 # -- the engine's reading (the session adapter) ----------------------------------------------------------------
