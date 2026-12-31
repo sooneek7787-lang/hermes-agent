@@ -44,6 +44,7 @@ __all__ = [
     "RetiredSessionError",
     "RewindRefusalReason",
     "RewindRefused",
+    "SchemaVersionTooNew",
     "SearchIndexCorrupt",
     "SessionLedgered",
     "SessionRowMissing",
@@ -271,6 +272,16 @@ class DeclarativeDrift(PermanentStoreError, RuntimeError):
     def __init__(self, detail: str, *, owned: bool = False) -> None:
         super().__init__(detail)
         self.owned = owned
+
+
+class SchemaVersionTooNew(PermanentStoreError, RuntimeError):
+    """A newer build owns the store: its ``schema_version`` stamp is above this release's
+    ``SCHEMA_VERSION``. Opening and migrating such a store with older code risks silently
+    degrading data written under schema semantics this build never wrote, so the open refuses
+    rather than degrades (the hermes-lcm ``refuse_schema_version_too_new`` rule, db_bootstrap.py:238).
+    Remediation belongs to the operator: return to the newer release, or restore a pre-update
+    snapshot. The message must stay free of the words the "unknown"-cause phrase classifier
+    reads as storage damage, lock contention or disk trouble."""
 
 
 class StoreUnavailable(PersistenceError):

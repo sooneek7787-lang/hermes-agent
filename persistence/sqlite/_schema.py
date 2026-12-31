@@ -23,7 +23,7 @@ from pathlib import Path
 from typing import TYPE_CHECKING, Any, Mapping, Optional, Sequence
 
 from hermes_startup_watchdog import report_startup_progress
-from persistence.core.errors import StoreContention
+from persistence.core.errors import SchemaVersionTooNew, StoreContention
 from utils import safe_json_loads
 from persistence.sqlite._state.common import (
     TITLE_SOURCE_DERIVED as _TITLE_SOURCE_DERIVED, TITLE_SOURCE_LLM as _TITLE_SOURCE_LLM,
@@ -1112,6 +1112,20 @@ def _init_schema(holder: StoreHolder, *, for_fts_repair: bool = False):
         _drop_fts_triggers(cursor)
 
     row = cursor.execute("SELECT version FROM schema_version LIMIT 1").fetchone()
+    if row is not None and row[0] > SCHEMA_VERSION:
+        # Refuse before any migration DDL runs (hermes-lcm's refuse_schema_version_too_new,
+        # db_bootstrap.py:238): a NEWER Hermes owns this database. A lagging store migrates up;
+        # a newer one must not be silently opened down — its rows carry schema semantics this
+        # build never wrote and cannot re-read. Typed permanent error so callers route the open
+        # to the operator (update or restore a pre-update snapshot), never to a retry.
+        raise SchemaVersionTooNew(
+            f"state.db is stamped schema_version {row[0]}, but this build supports up to "
+            f"schema_version {SCHEMA_VERSION}. A newer Hermes wrote this database; opening it "
+            f"here would run the schema backwards over data written under newer semantics. "
+            f"Run `hermes update` to return to the newer release, or restore the pre-update "
+            f"snapshot (state.db and its -wal/-shm sidecars): "
+            f"https://hermes-agent.nousresearch.com/docs/getting-started/updating"
+        )
     if row is None:
         cursor.execute("INSERT INTO schema_version (version) VALUES (?)", (SCHEMA_VERSION,))
         # Store provenance so fresh vs wiped stores are distinguishable.
