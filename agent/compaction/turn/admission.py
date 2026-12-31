@@ -210,21 +210,60 @@ def overflow_needs_pass(session: CompactionSession, request_tokens: int) -> bool
 # -- the agent's session, bookkeeping and flags ---------------------------------------------------------------
 
 
+def _declared_policy(engine: Any, *, raw_trigger: bool = False) -> CompactionPolicy:
+    """The policy an engine reports: ``route_plan.engine_policy`` (the built-in's snapshot, or the contract
+    fields), plus the window and trigger an engine outside the contract declares on itself. Without that, an
+    engine outside the contract would read as a 0-token window and the first overflow would clamp it to 0.
+    ``raw_trigger``: keep a declared trigger of 0 ("always due") instead of the computed default."""
+    from agent.compaction.policy import CompactionPolicy
+    from agent.compaction.route_plan import engine_policy
+    from agent.context_engine.contract import ContextEngine
+
+    policy = engine_policy(engine)
+    if isinstance(engine, ContextEngine):
+        return policy
+    try:
+        fields = vars(engine)
+    except TypeError:  # a slotted engine declares nothing on its instance
+        return policy
+    window, trigger = fields.get("context_length"), fields.get("threshold_tokens")
+    if not (isinstance(window, int) and not isinstance(window, bool) and window > 0):
+        return policy
+    declared = CompactionPolicy.from_config(None, window)
+    if isinstance(trigger, int) and not isinstance(trigger, bool) and (trigger > 0 or raw_trigger):
+        declared = replace(declared, threshold=max(0, trigger))
+    return declared
+
+
 def decision_session(agent: Any) -> CompactionSession:
     """The ``CompactionSession`` deciding for ``agent.context_compressor``, synced to the agent's
     ``compression.enabled`` (the engine's policy cannot know the agent turned compaction off, and the session's
     ``disabled`` verdict is the one every automatic caller reads)."""
-    from agent.compaction.route_plan import engine_policy
     from agent.compaction.session import CompactionSession
     from agent.context_engine.contract import ContextEngine
+
+    from agent.compaction.route_plan import resolve_route_compaction_plan
 
     # The engine owns its session (latches, window); one outside the contract has nowhere to keep latches and
     # gets a one-shot session over the window and trigger it reports.
     engine = agent.context_compressor
-    session = engine.compaction_session if isinstance(engine, ContextEngine) else CompactionSession(engine_policy(engine))
+    contract = isinstance(engine, ContextEngine)
+    owned = engine.compaction_session if contract else None
+    # Only a real session decides (a spec'd double answers with a mock): anything else gets a one-shot one.
+    session = owned if isinstance(owned, CompactionSession) else CompactionSession(_declared_policy(engine))
     enabled = compaction_config(agent).compression_enabled
-    if session.policy.enabled is not enabled:
-        session.rebase(replace(session.policy, enabled=enabled))
+    threshold = session.policy.threshold
+    # Whether the engine's class (not the contract) defines its own ``compaction_session``; walking the MRO
+    # also holds for a spec'd test double whose class carries no contract attributes.
+    own_session = any("compaction_session" in vars(k) for k in type(engine).__mro__ if k is not ContextEngine)
+    if not contract or not own_session:
+        # A plugin engine's trigger is the route plan's: ``0`` stays "always due" (the default session would
+        # substitute a computed trigger) and one above the window is capped (a read-only or hosted trigger
+        # cannot be lowered), so the overflow re-check never waves a rejected request through. The built-in
+        # compressor and engines with their own ``compaction_session`` keep their policy.
+        threshold = resolve_route_compaction_plan(_declared_policy(engine, raw_trigger=True)).threshold_tokens
+    if session.policy.enabled is not enabled or session.policy.threshold != threshold:
+        session.rebase(replace(session.policy, enabled=enabled, threshold=threshold))
     return session
 
 
@@ -295,40 +334,44 @@ class EngineAdmission:
         return self._reading
 
     def _read(self) -> tuple[bool, str | None]:
-        from agent.compaction.context_compressor import ContextCompressor
         from agent.compaction.summary import accepts_keyword_argument
-        from agent.context_engine.contract import ContextEngine
 
         engine, tokens = self._engine, self._tokens
+        # ``should_compress_info`` is optional and its signature is not guaranteed (a subclass may override it
+        # without ``ignore_cooldown``): checked on its own, by signature, whatever the engine's class.
+        info = getattr(engine, "should_compress_info", None)
         if self._overflow:
-            if isinstance(engine, ContextCompressor) or (
-                isinstance(engine, ContextEngine) and accepts_keyword_argument(engine.should_compress_info, "ignore_cooldown")
-            ):
-                return _admission_pair(engine.should_compress_info(tokens, ignore_cooldown=True))
+            if callable(info) and accepts_keyword_argument(info, "ignore_cooldown"):
+                return _admission_pair(info(tokens, ignore_cooldown=True))
             if accepts_keyword_argument(engine.should_compress, "ignore_cooldown"):
                 return bool(engine.should_compress(tokens, ignore_cooldown=True)), None
             return bool(engine.should_compress(tokens)), None
         if engine.should_compress(tokens):
             return True, None
-        if isinstance(engine, ContextEngine):
+        if callable(info):
             try:
-                return False, _admission_pair(engine.should_compress_info(tokens))[1]
+                return False, _admission_pair(info(tokens))[1]
             except Exception:  # health: allow BLE001 -- a buggy plugin reason read only loses the warning text
                 logger.debug("should_compress_info raised; no block reason", exc_info=True)
         return False, None
 
 
-def overflow_latch_admission(engine: Any) -> tuple[bool, str | None] | None:
+def overflow_latch_admission(engine: Any) -> Callable[[], tuple[bool, str | None]] | None:
     """The engine's own latch reading for provider-overflow recovery (past the elective cooldown), refreshed from
-    its durable rows before it blocks; None for an engine that keeps no latches (the session reads its own). A
-    latch that lapsed between the two reads names no reason and admits: never a fatal block."""
-    from agent.compaction.protocols import CooldownEngine
-    from agent.context_engine.contract import ContextEngine
+    its durable rows before it blocks; None for an engine that keeps no latches (the session reads its own).
 
-    if not (isinstance(engine, ContextEngine) and isinstance(engine, CooldownEngine)):
+    Returned as a callable the verdict takes only once nothing before the latches decided: reading can spend
+    the breaker's probation probe, so a disabled agent or an engine that is not asked never loses it. A latch
+    that lapsed between the two reads names no reason and admits: never a fatal block."""
+    blocked = getattr(engine, "_automatic_compression_blocked", None)
+    reason_of = getattr(engine, "_compression_block_reason", None)
+    if not (callable(blocked) and callable(reason_of)):
         return None
-    if not engine._automatic_compression_blocked(ignore_cooldown=True):
-        return True, None
-    reason = engine._compression_block_reason(ignore_cooldown=True)
-    return (False, reason) if isinstance(reason, str) and reason else (True, None)
 
+    def read() -> tuple[bool, str | None]:
+        if not blocked(ignore_cooldown=True):
+            return True, None
+        reason = reason_of(ignore_cooldown=True)
+        return (False, reason) if isinstance(reason, str) and reason else (True, None)
+
+    return read
