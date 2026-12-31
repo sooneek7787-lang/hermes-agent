@@ -181,6 +181,20 @@ _FALLBACK_PREVIOUS_SUMMARY_MAX_CHARS = 3_000
 # Enough of the user's latest message to name its language.
 _LANGUAGE_REFERENCE_CHARS = 400
 
+# Age-aware condensing for the iterative update (adopt3 LCM depth-guidance adaptation,
+# escalation.py:424-428 / engine.py:6604-6615): the flat summary re-summarizes everything at one
+# granularity. The prompt rule gives each age band its own.
+DEPTH_GUIDANCE_RULE = (
+    " DEPTH GUIDANCE (age-aware condensing): the summary spans content of different ages — keep the "
+    "right granularity for each. RECENT (the newest region, current focus): active tasks, in-progress "
+    "work, immediate next steps — keep per-turn specificity (files, commands, values, states). "
+    "SESSION ARC (older history): condense to arc-level outcomes — what was done and with what "
+    "result — drop per-turn detail. DURABLE (any age): facts, decisions, constraints, file paths, "
+    "commands, and specific values that remain true keep their exact form — never drop them for age "
+    "alone. When older detail and this rule conflict, the older side condenses to arc level; the "
+    "durable side survives."
+)
+
 _SECTION_INSTRUCTIONS: dict[bool, dict[str, str]] = {
     True: {
         "language": (
@@ -1417,7 +1431,7 @@ Summary generation was unavailable, so this is a best-effort deterministic fallb
 
 You are updating a context compaction summary. A previous compaction produced the summary below. New conversation turns have occurred since then and need to be incorporated.
 
-Update the summary using this exact structure. Keep the information that is still relevant and condense older detail instead of copying it: the updated summary, previous content included, should stay near the target below, and the previous summary is not a floor. ADD new completed actions to the numbered list (continue numbering). Move items from "In Progress" to "Completed Actions" when done. Move answered questions to "Resolved Questions". Update "Active State" to reflect current state. Drop information that is obsolete. CRITICAL: Update "{HISTORICAL_TASK_HEADING}" to reflect the user's most recent unfulfilled input — this includes any question, decision request, or discussion turn that the assistant has not yet answered. Only write "None" if the last exchange was fully resolved.{_code_built_note}
+Update the summary using this exact structure. Keep the information that is still relevant and condense older detail instead of copying it: the updated summary, previous content included, should stay near the target below, and the previous summary is not a floor. ADD new completed actions to the numbered list (continue numbering). Move items from "In Progress" to "Completed Actions" when done. Move answered questions to "Resolved Questions". Update "Active State" to reflect current state. Drop information that is obsolete. CRITICAL: Update "{HISTORICAL_TASK_HEADING}" to reflect the user's most recent unfulfilled input — this includes any question, decision request, or discussion turn that the assistant has not yet answered. Only write "None" if the last exchange was fully resolved.{DEPTH_GUIDANCE_RULE}{_code_built_note}
 
 {_template_sections}"""
             source_material = f"""PREVIOUS SUMMARY:
