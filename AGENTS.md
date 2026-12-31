@@ -184,3 +184,30 @@ Use agentacct in observe-only mode.
   - finish the section with `section_status=completed` or `section_status=blocked` and include objective evidence; when the user explicitly hands work to another session, use `section_status=handed_off` instead.
 - Keep MCP/event claims separate from usage/cost claims. MCP events prove that the agent recorded work and semantic context; agent usage debug events are comparison evidence only. A client-reported token usage claim requires a supported local usage importer or explicit client JSON output.
 - After meaningful work, show the run/report path or event summary and summarize objective evidence: tests, build result, changed files, tool calls, token/cost data if actually observed, and repeated errors.
+
+## Updates on this fork (adoption contract)
+
+This checkout is a managed fork: branch `fork-patches`, `origin` = the official
+repository (the adoption conveyor's cherry-pick reference), `fork` = the publish
+remote. Local commits stay unpushed until the owner decides.
+
+- **Never run `hermes update` here and never click the desktop's "update" button.**
+  The release/`main` target is not a descendant of `fork-patches`, so the updater's
+  parked-branch guard would switch the running code to stock upstream, silently
+  dropping every fork feature from the live gateway. The desktop's "update
+  available" banner (stable channel, e.g. v1.1.2) is upstream's release line —
+  informational only; the conveyor is the update path.
+- New upstream features arrive ONLY through the adoption conveyor: `git fetch origin`,
+  order the candidate list by ancestry (`git merge-base --is-ancestor`, topo order —
+  never date-sorted alone: wave13's date-sorted picks produced prerequisite
+  inversions), pick feature clusters together with their prerequisites, gate, commit.
+- **Every adoption batch passes `scripts/adopt-gate.sh` after its commits** (ruff
+  undefined-name scan vs `scripts/adopt-gate-baseline.txt`, compileall, import
+  smoke, targeted pytest with solo re-runs). A failing batch is fixed or dropped —
+  never committed "to see". Extend the baseline only for violations that exist on
+  origin/main too.
+- Batches touching `agent/` or `gateway/` end with `scripts/adopt-gate.sh --restart`
+  (gateway restart + 5-minute error window) before the card is reported done.
+- When a batch loses a symbol that origin/main still pairs with its caller, prefer
+  aligning the hunk with origin/main's current design over restoring the older one
+  (see `retire_env`/`env_ref`): the tree must stay mergeable toward upstream.
