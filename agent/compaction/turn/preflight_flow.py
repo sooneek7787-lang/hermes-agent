@@ -45,7 +45,9 @@ logger = logging.getLogger("agent.conversation_loop")
 # reserve still fits the model window: past that, elective compaction runs as before, so a provider
 # that clips instead of rejecting never answers from a truncated prompt. Provider-proven overflow
 # recovery and manual /compress never consult this guard, and every user turn builds a fresh one with
-# its loop state.
+# its loop state. A committed break (elective or overflow) opens a debt ledger, and the next break
+# needs new tool-output debt first (adopt3 LCM debt-gate, engine.py:6451); the no-progress count
+# survives the turn boundary via ``TurnCompactionGuard.seeded``.
 
 
 # Consecutive non-progress elective compactions that pause elective compaction for the turn.
@@ -181,14 +183,21 @@ def _normalized_lines(content: Any) -> Iterable[str]:
 
 
 class TurnCompactionGuard:
-    """Per-turn decision owner for elective compaction convergence (lives on the loop state)."""
+    """Per-turn decision owner for elective compaction convergence (lives on the loop state).
 
-    def __init__(self) -> None:
+    The no-progress ledger survives the turn boundary: ``seeded(agent)`` carries a prior turn's
+    no-progress count into the fresh guard (debt ledger, adopt3 LCM debt-gate adaptation).
+    """
+
+    def __init__(self, carried_strikes: int = 0) -> None:
         self._seen: dict[int, None] = {}
         self._novel_chars = 0
         self._total_chars = 0
-        self.strikes = 0
+        self.strikes = carried_strikes
         self.paused = False
+        # LCM debt-gate adaptation (adopt3, engine.py:6451-6474): a committed break is a cache
+        # break; the next one is allowed only once new tool-output debt has been earned.
+        self._debt_open = False
 
     def observe_tool_rows(self, rows: Iterable[Any]) -> None:
         """Fingerprint the tool results one round appended (deduping within each row)."""
@@ -208,20 +217,29 @@ class TurnCompactionGuard:
             return
         self._novel_chars += len(line)
         self._seen[key] = None
+        if self._debt_open and self._novel_chars >= NOVEL_MIN_CHARS:
+            # New debt paid: the working set moved, so the next break is earned again.
+            self._debt_open = False
         if len(self._seen) > MAX_FINGERPRINTS:
             del self._seen[next(iter(self._seen))]
 
     def admits_skip(self, agent: Any, request_tokens: Any) -> bool:
         """Whether this request may be sent without the elective compaction it would otherwise get:
-        only while paused AND the request plus its output reserve fits the model window."""
+        only while the debt gate is open (a committed break this turn, no new tool-output debt since)
+        or paused, AND the request plus its output reserve fits the model window."""
         from agent.compaction.persistence.locks import request_fits_with_output_reserve
-        return self.paused and request_fits_with_output_reserve(agent, request_tokens)
+        return (self.paused or self._debt_open) and request_fits_with_output_reserve(agent, request_tokens)
 
     def note_compaction(self, agent: Any, *, elective: bool, committed: bool = True) -> None:
-        """Score the cycle a committed elective compaction ends; pause (and warn once) on the K-th
-        strike. Uncommitted/aborted calls, cycles with negligible tool output, and provider-proven
-        overflow recoveries are not scored as re-read strikes."""
-        if not elective or not committed:
+        """Score the cycle a committed compaction ends; pause (and warn once) on the K-th strike.
+        Uncommitted/aborted calls and cycles with negligible tool output are not scored as re-read
+        strikes. A committed provider-overflow recovery is never scored either — but it broke the
+        cache, so it opens the debt ledger instead (LCM debt-gate adaptation, engine.py:6451)."""
+        if not committed:
+            return
+        if not elective:
+            self._novel_chars = self._total_chars = 0
+            self._debt_open = True
             return
         if self._total_chars < NOVEL_MIN_CHARS:
             self._novel_chars = self._total_chars = 0
@@ -232,9 +250,20 @@ class TurnCompactionGuard:
         )
         self._novel_chars = self._total_chars = 0
         self.strikes = 0 if progressed else self.strikes + 1
+        self._debt_open = True  # any committed break opens the ledger; new tool output pays it off
+        # The no-progress count survives the turn boundary (capped one short of a pause); a
+        # progress cycle clears it, so a long working turn never carries debt into the next one.
+        agent._turn_compaction_strike_carry = 0 if progressed else min(self.strikes, PAUSE_STRIKES - 1)
         if self.strikes >= PAUSE_STRIKES and not self.paused:
             self.paused = True
             agent._emit_warning(PAUSE_WARNING.format(strikes=self.strikes))
+
+    @classmethod
+    def seeded(cls, agent: Any) -> TurnCompactionGuard:
+        """A fresh turn's guard, seeded with the prior turn's carried no-progress count: the first
+        no-progress cycle of the new turn is the second in a row, so it pauses immediately; a
+        progress cycle pays the debt and starts from zero."""
+        return cls(carried_strikes=min(getattr(agent, "_turn_compaction_strike_carry", 0), PAUSE_STRIKES - 1))
 
 
 # Turn-start compaction for ``build_turn_context``, plus the small compression-attempt helpers the

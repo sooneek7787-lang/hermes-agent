@@ -1517,7 +1517,8 @@ class _LoopState:
     pending_moa_prepared_request: Any = None
     # Failed requests on the current route this turn (on_session_end ``failure_attempts``).
     route_attempts: RouteAttemptTally = field(default_factory=RouteAttemptTally)
-    # Pauses elective in-turn compaction after repeated summaries that bought only re-reads (#163542).
+    # Pauses elective in-turn compaction after repeated summaries that bought only re-reads (#163542);
+    # a fresh turn's guard is seeded from the agent's carried no-progress count (debt ledger, adopt3).
     turn_compaction_guard: TurnCompactionGuard = field(default_factory=TurnCompactionGuard)
     # Per-iteration slots.
     request_logger: Any = None
@@ -1750,6 +1751,9 @@ def _run_conversation_turn(
         max_compression_attempts=getattr(agent, "max_compression_attempts", 3),
         **{f.name: getattr(_ctx, f.name.lstrip("_")) for f in fields(_LoopState) if f.name in _CTX_FIELDS},
     )
+    # The debt ledger (adopt3 LCM debt-gate): a no-progress turn's carried strike survives the
+    # turn boundary — a fresh guard is seeded one short of a pause; a progress cycle clears it.
+    s.turn_compaction_guard = TurnCompactionGuard.seeded(agent)
     if (early_result := _turn_without_loop(agent, s, _ctx.plugin_block_message)) is not None:
         return early_result
 
